@@ -45,6 +45,7 @@ PORT = int(os.environ.get("PORT", "8080"))
 # start it with N1_BIND=127.0.0.1 unless the network is trusted.
 BIND = os.environ.get("N1_BIND", "0.0.0.0")
 FONT_DIR = os.path.join(HERE, "fonts")
+BOARD_URL = os.environ.get("N1_BOARD_URL", "https://board.carl.selfhost.imbue.com/")   # the GPU board, its own app
 SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 MAX_BODY = 64 * 1024
@@ -343,6 +344,10 @@ def index_page():
              'Negative results stay in.</p>']
     if err:
         parts.append(f'<div class="err">{esc(err)}</div>')
+    parts.append(f'<a class="card" href="{esc(BOARD_URL)}"><div class="row"><span class="pill">board</span>'
+                 '<span class="eyebrow">live, every minute</span></div><h3>What every GPU is doing right now</h3>'
+                 '<p>Both Macs and the PC, whether WSL is on a study, and which job is asking the model. '
+                 'The socials status is beside it.</p></a>')
     parts.append('<a class="card" href="/voice"><div class="row"><span class="pill">voice lab</span>'
                  '<span class="eyebrow">collection only</span></div><h3>Record labelled voice samples</h3>'
                  '<p>Label clips as me, someone else, a replay, background or a mention. Saved privately on this '
