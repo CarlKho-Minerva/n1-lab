@@ -97,6 +97,12 @@ test("a line break inside a quote or a list keeps one marker per line", () => {
   assert.equal(serialize(parse("* item\n  continued")), "- item\n  continued")
 })
 
+test("the empty line a fade opens never changes the saved day", () => {
+  const thought = p("first thought")
+  assert.equal(serialize(doc.create(null, [thought, p()])), serialize(doc.create(null, [thought])))
+  assert.equal(serialize(doc.create(null, [thought, p("second")])), "first thought\n\nsecond")
+})
+
 test("bullets are written with Obsidian's dash", () => {
   assert.equal(serialize(parse("* a\n* b")), "- a\n- b")
 })

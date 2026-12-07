@@ -110,5 +110,7 @@ export function parse(markdown) {
 }
 
 export function serialize(doc) {
-  return serializer.serialize(doc, {tightLists: true})
+  // Trailing blank lines carry nothing, and the fade leaves an empty line waiting for the next thought:
+  // dropping them keeps the stored day the same whether or not that line is there.
+  return serializer.serialize(doc, {tightLists: true}).replace(/\n+$/, "")
 }

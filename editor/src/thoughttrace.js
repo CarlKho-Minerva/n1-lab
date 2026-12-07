@@ -2,14 +2,14 @@
 // reaches the top edge (or the top strip is tapped on a phone), and hides again once writing resumes.
 // Saving is quiet when it works and loud when it does not.
 import {baseKeymap, setBlockType, toggleMark} from "prosemirror-commands"
-import {history, redo, undo} from "prosemirror-history"
+import {closeHistory, history, redo, undo} from "prosemirror-history"
 import {
   inputRules, textblockTypeInputRule, undoInputRule, wrappingInputRule,
 } from "prosemirror-inputrules"
 import {keymap} from "prosemirror-keymap"
 import {liftListItem, sinkListItem, splitListItem, wrapInList} from "prosemirror-schema-list"
-import {EditorState, Selection} from "prosemirror-state"
-import {EditorView} from "prosemirror-view"
+import {EditorState, Plugin, Selection, TextSelection} from "prosemirror-state"
+import {Decoration, DecorationSet, EditorView} from "prosemirror-view"
 import {parse, schema, serialize} from "./markdown.js"
 
 const S = schema
@@ -19,6 +19,8 @@ const PAUSE_MS = 5000           // a gap this long between edits, while writing,
 const SAVE_MS = 700
 const BACKUP_MS = 300
 const PROGRAMMATIC = "thoughttrace-programmatic"
+const FADE_IDLE_MS = 5000       // this long without typing at the end of the day ends the thought
+const CARET_AT = 0.4            // after a fade, the new line settles this far down the screen
 
 // ---------------------------------------------------------------- commands
 
@@ -75,7 +77,27 @@ const rules = inputRules({rules: [
   textblockTypeInputRule(/^(#{1,3})\s$/, S.nodes.heading, m => ({level: m[1].length})),
 ]})
 
-const plugins = [rules, history(), keymap(keys), keymap(baseKeymap)]
+// Fleeting thoughts: the top-level blocks the selection touches are marked "live", and the page's CSS
+// slowly blurs out every other one. Only a class changes; the words stay in the document and the saved
+// day. Marking just the live blocks keeps each keystroke's cost flat however long the day gets (marking
+// every faded block instead cost 6.7 ms a keystroke at 2,000 thoughts).
+const fade = new Plugin({
+  props: {
+    decorations(state) {
+      const {$from, $to} = state.selection
+      const marks = []
+      const last = Math.min($to.index(0), state.doc.childCount - 1)
+      for (let i = $from.index(0), at = $from.posAtIndex(i, 0); i <= last; i++) {
+        const size = state.doc.child(i).nodeSize
+        marks.push(Decoration.node(at, at + size, {class: "live"}))
+        at += size
+      }
+      return DecorationSet.create(state.doc, marks)
+    },
+  },
+})
+
+const plugins = [rules, history(), keymap(keys), keymap(baseKeymap), fade]
 
 // ---------------------------------------------------------------- the entry and its saving
 
@@ -221,6 +243,8 @@ const view = new EditorView(el("editor"), {
     if (tr.docChanged && !tr.getMeta(PROGRAMMATIC)) {
       noteEdit(tr)
       quietDock()
+      armFade()
+      document.body.classList.remove("peek")                  // typing again: faded thoughts stay faded
     }
     syncToolbar()
   },
@@ -230,7 +254,63 @@ function load(markdown) {
   const doc = parse(markdown)
   view.updateState(EditorState.create({schema: S, doc, plugins, selection: Selection.atEnd(doc)}))
   syncToolbar()
+  // Earlier thoughts open already faded; the slow fade is only for thoughts that end while you watch.
+  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("settled")))
 }
+
+// ---------------------------------------------------------------- fleeting thoughts
+
+let fadeOn = true, fadeTimer
+try { fadeOn = localStorage.getItem("thoughttrace.fade") !== "off" } catch { /* default on */ }
+
+function armFade() {
+  clearTimeout(fadeTimer)
+  if (fadeOn) fadeTimer = setTimeout(endThought, FADE_IDLE_MS)
+}
+
+// Five seconds without typing, with the cursor at the end of the last thought of the day: open a new
+// line below it. The finished thought then fades because the cursor has left it. Editing an older
+// thought, a selection, a list or an unfinished word composition never triggers it.
+function endThought() {
+  const {state} = view
+  const {empty, $head} = state.selection
+  if (!fadeOn || !ready || conflicting || view.composing || !view.hasFocus() || !empty) return
+  const block = $head.parent
+  if ($head.depth !== 1 || !block.isTextblock || !block.content.size) return
+  if ($head.parentOffset !== block.content.size || $head.index(0) !== state.doc.childCount - 1) return
+  const at = $head.after(1)
+  const tr = closeHistory(state.tr).insert(at, S.nodes.paragraph.create())
+  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, at + 1)).setMeta(PROGRAMMATIC, true))
+  settleCaret()
+}
+
+// Let the faded thoughts drift up and off the screen, keeping the new line at a steady height.
+function settleCaret() {
+  const top = view.coordsAtPos(view.state.selection.head).top
+  const want = innerHeight * CARET_AT
+  if (top > want) {
+    scrollBy({top: top - want, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"})
+  }
+}
+
+function paintFade() {
+  document.body.classList.toggle("showall", !fadeOn)
+  el("fade").setAttribute("aria-pressed", String(fadeOn))
+}
+
+el("fade").addEventListener("click", () => {
+  fadeOn = !fadeOn
+  try { localStorage.setItem("thoughttrace.fade", fadeOn ? "on" : "off") } catch { /* default next time */ }
+  if (!fadeOn) clearTimeout(fadeTimer)
+  paintFade()
+})
+paintFade()
+
+// Moving the mouse lets you read a faded thought by pointing at it; a mouse resting where it was left
+// while you type does not.
+addEventListener("pointermove", event => {
+  if (event.pointerType === "mouse") document.body.classList.add("peek")
+}, {passive: true})
 
 // ---------------------------------------------------------------- the floating bar
 
