@@ -16,12 +16,13 @@
 html,body{margin:0;min-height:100%;background:var(--page);color:var(--text);font-family:Geist,system-ui,sans-serif}
 ::selection{background:var(--select)}
 
-/* The writing column: wide margins on a laptop, still room to write on a phone. */
-main{width:min(60vw,720px);margin:0 auto;padding:clamp(72px,14vh,160px) 0 40vh}
-@media (max-width:900px){main{width:74vw}}
-@media (max-width:560px){main{width:auto;margin:0 28px;padding-top:max(64px,10svh)}}
+/* The editor is the whole screen, so a click anywhere, margins included, writes. The wide side padding keeps
+   the words off the edges; width stays auto rather than 100vw so a scrollbar never adds a sideways scroll. */
+main{margin:0;padding:0}
+.ProseMirror{min-height:100vh;min-height:100svh;padding:clamp(72px,14vh,160px) max(28px,14vw) 40vh}
+@media (max-width:560px){.ProseMirror{padding:max(64px,10svh) 28px 40vh}}
 
-.ProseMirror{position:relative;outline:none;min-height:60vh;font-size:clamp(18px,1.4vw,21px);line-height:1.7;word-wrap:break-word;white-space:pre-wrap;white-space:break-spaces;font-variant-ligatures:none;font-feature-settings:"liga" 0;caret-color:var(--text)}
+.ProseMirror{position:relative;outline:none;font-size:clamp(18px,1.4vw,21px);line-height:1.7;word-wrap:break-word;white-space:pre-wrap;white-space:break-spaces;font-variant-ligatures:none;font-feature-settings:"liga" 0;caret-color:var(--text)}
 .ProseMirror p{margin:0 0 .8em}
 .ProseMirror h1,.ProseMirror h2,.ProseMirror h3{font-weight:600;line-height:1.25;letter-spacing:-.02em;margin:1.2em 0 .45em}
 .ProseMirror h1{font-size:1.75em}.ProseMirror h2{font-size:1.35em}.ProseMirror h3{font-size:1.12em}
