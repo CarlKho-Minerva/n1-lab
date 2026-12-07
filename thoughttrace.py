@@ -1,12 +1,24 @@
 """Owner-only daily writing. The writable database lives on the OpenHost data volume."""
+import base64
 import datetime as dt
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import tempfile
 
 MAX_BODY = 2_000_000
 METRICS = ("typed", "pasted", "deletions", "pauses")
+
+# Pictures. Each is stored once under the first 16 hex of its SHA-256, so the same picture pasted on two
+# days is one file, and the day's Markdown links it as ![](attachments/<name>). Obsidian resolves that
+# next to the note, which is where the nightly pull puts the file.
+ATTACH_MAX = 10 * 1024 * 1024
+ATTACH_NAME = re.compile(r"[0-9a-f]{16}\.(?:png|jpg|gif|webp)")
+ATTACH_REF = re.compile(r"\]\(attachments/([0-9a-f]{16}\.(?:png|jpg|gif|webp))(?=[\s)])")
+ATTACH_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
 
 
 class Conflict(Exception):
@@ -64,17 +76,99 @@ def save(con, payload):
     return dict(day=day, rev=rev + 1, body=body, metrics=metrics, modified=modified)
 
 
-def export_delta(data, known):
+def sniff(raw):
+    """The picture's real type from its first bytes. The client's Content-Type is never trusted, and SVG
+    (which can carry script) is not a picture here."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def attachment_dir(data):
+    return Path(data) / "thoughttrace" / "attachments"
+
+
+def attachment_path(data, name):
+    if not isinstance(name, str) or not ATTACH_NAME.fullmatch(name):
+        raise ValueError("Invalid attachment name")
+    return attachment_dir(data) / name
+
+
+def store_attachment(data, raw):
+    """Keep one picture and return its name. Atomic and create-only: a reader never sees half a file."""
+    if not raw or len(raw) > ATTACH_MAX:
+        raise ValueError("Picture is empty or larger than 10 MB")
+    ext = sniff(raw)
+    if ext is None:
+        raise ValueError("Not a PNG, JPEG, GIF or WebP picture")
+    name = f"{hashlib.sha256(raw).hexdigest()[:16]}.{ext}"
+    folder = attachment_dir(data)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = folder / name
+    if path.exists():
+        return name                                   # the same bytes, uploaded before
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
+        temp = Path(f.name)
+        try:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            f.close()
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        os.link(temp, path)
+    except FileExistsError:
+        pass                                          # a second upload of the same picture got there first
+    finally:
+        temp.unlink(missing_ok=True)
+    return name
+
+
+def referenced(body):
+    """Attachment names a day's Markdown links, in order, once each."""
+    return list(dict.fromkeys(ATTACH_REF.findall(body)))
+
+
+def write_entry(out, data, entry):
+    """One JSON line per day. Its pictures ride along as base64 under "attachments", written in pieces so
+    a day full of photos never sits in memory at once (the container has 128 MB)."""
+    line = json.dumps(entry, ensure_ascii=True)
+    out.write(line[:-1] + ', "attachments": {')
+    first = True
+    for name in referenced(entry["body"]):
+        try:
+            fh = attachment_path(data, name).open("rb")
+        except FileNotFoundError:
+            continue                                  # linked but never stored: the note keeps the link
+        with fh:
+            out.write(("" if first else ", ") + json.dumps(name) + ': "')
+            while chunk := fh.read(3 * 65536):        # a multiple of 3, so the pieces join into one base64
+                out.write(base64.b64encode(chunk).decode("ascii"))
+            out.write('"')
+        first = False
+    out.write("}}\n")
+
+
+def export_delta(data, known, out=None):
     """Stream only changed entries, from a consistent SQLite snapshot."""
+    import sys
     from contextlib import closing
+    out = out or sys.stdout
     with closing(connect(data)) as con:
         count = 0
         for row in con.execute("SELECT day, rev FROM days ORDER BY day"):
             if known.get(row["day"]) != row["rev"]:
-                entry = read(con, row["day"])
-                print(json.dumps(entry, ensure_ascii=True))
+                write_entry(out, data, read(con, row["day"]))
                 count += 1
-        print(json.dumps({"complete": count}))
+        out.write(json.dumps({"complete": count}) + "\n")
 
 
 if __name__ == "__main__":

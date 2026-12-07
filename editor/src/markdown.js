@@ -7,9 +7,23 @@ import {
   schema as base, defaultMarkdownParser, defaultMarkdownSerializer, MarkdownParser, MarkdownSerializer,
 } from "prosemirror-markdown"
 
+// Pictures are stored on n1 and linked from the day as ![](attachments/<name>), the path Obsidian resolves
+// next to the note. The page shows the same file from /thoughttrace-attachments/<name>.
+const STORED = /^attachments\/[0-9a-f]{16}\.(?:png|jpg|gif|webp)$/
+const SERVED = /^(?:https?:\/\/[^/]+)?\/thoughttrace-attachments\/([0-9a-f]{16}\.(?:png|jpg|gif|webp))$/
+export const shownSrc = src => (STORED.test(src || "") ? "/thoughttrace-" + src : src)
+
 export const schema = new Schema({
-  // No images: a writing page has no use for them, and the page's CSP would not load one anyway.
-  nodes: base.spec.nodes.remove("image").update("heading", {...base.spec.nodes.get("heading"), content: "text*"}),
+  nodes: base.spec.nodes.update("image", {
+    ...base.spec.nodes.get("image"),
+    // Pasted HTML keeps only n1's own pictures (copying one within the page included); a picture from
+    // another site would be a broken box here, and an image file in the clipboard is uploaded instead.
+    parseDOM: [{tag: "img[src]", getAttrs(dom) {
+      const m = SERVED.exec(dom.getAttribute("src") || "")
+      return m ? {src: "attachments/" + m[1], alt: dom.getAttribute("alt") || null, title: dom.getAttribute("title") || null} : false
+    }}],
+    toDOM: node => ["img", {src: shownSrc(node.attrs.src), alt: node.attrs.alt || "", title: node.attrs.title}],
+  }),
   marks: base.spec.marks.addToEnd("underline", {
     parseDOM: [
       {tag: "u"},
@@ -46,7 +60,6 @@ const parser = new MarkdownParser(schema, MarkdownIt("commonmark", {html: false}
   // One newline is one line break, the way a daily dump is typed and the way Obsidian shows it.
   softbreak: {node: "hard_break"},
   underline: {mark: "underline"},
-  image: {ignore: true, noCloseToken: true},
 })
 
 // Text that starts a line could be read back as syntax. Leading spaces go first: Markdown drops them
@@ -67,6 +80,13 @@ const serializer = new MarkdownSerializer({
   ...defaultMarkdownSerializer.nodes,
   bullet_list(state, node) {
     state.renderList(node, "  ", () => "- ")                   // Obsidian's own bullet
+  },
+  image(state, node) {
+    // The library's own version calls state.write(), which inside a paragraph drops the blank line owed to
+    // the paragraph before into the middle of this one: "a" then "b ![](x)" was saved as "ab\n\n![](x)"
+    // (prosemirror-markdown 1.14.1). Plain text goes through the same buffer as the words around it.
+    const title = node.attrs.title ? ` "${node.attrs.title.replace(/"/g, '\\"')}"` : ""
+    state.text(`![${state.esc(node.attrs.alt || "")}](${node.attrs.src.replace(/[()]/g, "\\$&")}${title})`, false)
   },
   hard_break(state, node, parent, index) {
     for (let i = index + 1; i < parent.childCount; i++) {

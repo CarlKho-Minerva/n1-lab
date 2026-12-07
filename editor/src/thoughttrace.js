@@ -97,7 +97,29 @@ const fade = new Plugin({
   },
 })
 
-const plugins = [rules, history(), keymap(keys), keymap(baseKeymap), fade]
+// While a picture uploads, a placeholder holds its place and moves with the text around it, so the picture
+// lands where it was pasted even if writing goes on meanwhile.
+const uploads = new Plugin({
+  state: {
+    init: () => DecorationSet.empty,
+    apply(tr, set) {
+      set = set.map(tr.mapping, tr.doc)
+      const action = tr.getMeta(uploads)
+      if (action?.add) {
+        const span = document.createElement("span")
+        span.className = "uploading"
+        span.textContent = "Adding picture…"
+        set = set.add(tr.doc, [Decoration.widget(action.add.pos, span, {id: action.add.id})])
+      } else if (action?.remove) {
+        set = set.remove(set.find(null, null, spec => spec.id === action.remove.id))
+      }
+      return set
+    },
+  },
+  props: {decorations(state) { return this.getState(state) }},
+})
+
+const plugins = [rules, history(), keymap(keys), keymap(baseKeymap), fade, uploads]
 
 // ---------------------------------------------------------------- the entry and its saving
 
@@ -209,6 +231,119 @@ function noteEdit(tr) {
   if (!el("panel").hidden) renderPanel()
 }
 
+// ---------------------------------------------------------------- pictures
+
+const UPLOAD_MAX = 10 * 1024 * 1024       // what n1 accepts
+const SMALL = 1.5 * 1024 * 1024           // a PNG or GIF this small goes up as it is
+const MAX_PIXELS = 2000 * 2000            // bigger pictures are scaled down to about this many pixels
+const JPEG_QUALITY = 0.86
+const STORED_SRC = /^attachments\/[0-9a-f]{16}\.(?:png|jpg|gif|webp)$/
+let uploadCount = 0
+
+// Image files from a paste or a drop. Word and Excel put a picture of the copied text beside the text
+// itself; that paste is text, so the picture is ignored when the HTML has words and no image of its own.
+function pictureFiles(data, pasted = false) {
+  if (!data) return []
+  let files = [...(data.files || [])]
+  if (!files.length) files = [...(data.items || [])].filter(i => i.kind === "file").map(i => i.getAsFile())
+  files = files.filter(f => f && f.type.startsWith("image/"))
+  if (pasted && files.length) {
+    const html = data.getData("text/html")
+    if (html && !/<img[\s>]/i.test(html) && data.getData("text/plain").trim()) return []
+  }
+  return files
+}
+
+// Phone photos are 3 to 12 MB and carry the place they were taken. Drawing the picture onto a canvas and
+// saving that leaves the location and camera details behind and brings the size down to a few hundred KB.
+// Small PNGs (screenshots) and GIFs (which may move) go up untouched.
+async function prepare(file) {
+  if (file.type === "image/gif" && file.size <= UPLOAD_MAX) return file
+  if (file.type === "image/png" && file.size <= SMALL) return file
+  let bitmap
+  try {
+    bitmap = await createImageBitmap(file, {imageOrientation: "from-image"})
+  } catch {
+    try { bitmap = await createImageBitmap(file) } catch { bitmap = null }
+  }
+  if (!bitmap) {
+    if (/^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= UPLOAD_MAX) return file
+    throw Error("this browser can't read that kind of picture, so save it as a PNG or JPEG first")
+  }
+  const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (bitmap.width * bitmap.height)))
+  const canvas = document.createElement("canvas")
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+  const ctx = canvas.getContext("2d")
+  ctx.imageSmoothingQuality = "high"
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  bitmap.close()
+  const encode = (type, quality) => new Promise(done => canvas.toBlob(done, type, quality))
+  try {
+    // A big screenshot stays sharp as a PNG when the smaller copy fits; a photo becomes a JPEG.
+    if (file.type === "image/png" || file.type === "image/bmp") {
+      const png = await encode("image/png")
+      if (png && png.size <= SMALL) return png
+    }
+    ctx.globalCompositeOperation = "destination-over"      // JPEG has no see-through parts: put white behind
+    ctx.fillStyle = "#fff"
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    const jpeg = await encode("image/jpeg", JPEG_QUALITY)
+    if (!jpeg) throw Error("the browser ran out of room to shrink it")
+    return jpeg
+  } finally {
+    canvas.width = canvas.height = 0                         // hand the pixels back now, not at the next GC
+  }
+}
+
+async function upload(blob) {
+  if (blob.size > UPLOAD_MAX) throw Error("it is over 10 MB")
+  let res
+  try {
+    res = await fetch("/api/thoughttrace/attachment", {method: "POST", headers: {"Content-Type": blob.type}, body: blob})
+  } catch {
+    throw Error("n1 is unreachable")
+  }
+  if (!res.ok) {
+    throw Error(res.status === 413 ? "it is over 10 MB"
+      : res.status === 415 ? "n1 keeps PNG, JPEG, GIF and WEBP pictures only"
+      : res.status === 403 ? "n1 refused it (signed out?)" : "n1 is unreachable")
+  }
+  const {src} = await res.json()
+  if (!STORED_SRC.test(src || "")) throw Error("n1 gave back an odd answer")
+  return src
+}
+
+function placeholderAt(id) {
+  const found = uploads.getState(view.state).find(null, null, spec => spec.id === id)
+  return found.length ? found[0].from : null
+}
+
+// Each picture gets a placeholder at once; they upload one after another so they land in the order given.
+async function addPictures(files, pos, how) {
+  const jobs = files.map(file => ({file, id: "upload-" + ++uploadCount}))
+  for (const {id} of jobs) view.dispatch(view.state.tr.setMeta(uploads, {add: {id, pos}}))  // one meta each
+  for (const {file, id} of jobs) {
+    try {
+      const src = await upload(await prepare(file))
+      const at = placeholderAt(id)
+      if (at === null) continue                              // the text around it was deleted meanwhile
+      const image = S.nodes.image.create({src})
+      const insert = view.state.tr.replaceWith(at, at, image)
+      if (!insert.docChanged) {                              // a code block cannot hold a picture: own line after it
+        const $at = insert.doc.resolve(at)
+        insert.insert($at.depth ? $at.after(1) : at, S.nodes.paragraph.create(null, image))
+      }
+      insert.setMeta(uploads, {remove: {id}})
+      if (how === "paste") insert.setMeta("uiEvent", "paste")
+      view.dispatch(insert)
+    } catch (err) {
+      view.dispatch(view.state.tr.setMeta(uploads, {remove: {id}}))
+      warn(`Couldn't add ${file.name || "the picture"}: ${err.message}.`)
+    }
+  }
+}
+
 // ---------------------------------------------------------------- the editor
 
 const view = new EditorView(el("editor"), {
@@ -230,6 +365,22 @@ const view = new EditorView(el("editor"), {
       intent = {kind: "deletions", at: performance.now()}
     }
     return false
+  },
+  handlePaste(v, event) {
+    const files = pictureFiles(event.clipboardData, true)
+    if (!files.length) return false                             // text and HTML paste as usual
+    event.preventDefault()
+    if (!v.state.selection.empty) v.dispatch(v.state.tr.deleteSelection())
+    addPictures(files, v.state.selection.from, "paste")
+    return true
+  },
+  handleDrop(v, event, slice, moved) {
+    const files = moved ? [] : pictureFiles(event.dataTransfer)
+    if (!files.length) return false
+    event.preventDefault()
+    const at = v.posAtCoords({left: event.clientX, top: event.clientY})
+    addPictures(files, at ? at.pos : v.state.selection.from, "drop")
+    return true
   },
   handleDOMEvents: {
     blur() {
@@ -409,6 +560,22 @@ el("style").addEventListener("change", event => {
   view.focus()
 })
 
+// On a phone there is nothing to paste or drop from, so the bar opens the photo picker.
+el("picture").addEventListener("click", () => { if (ready) el("picker").click() })
+el("picker").addEventListener("change", () => {
+  const files = [...el("picker").files]
+  el("picker").value = ""                                     // the same photo can be picked again
+  if (files.length) addPictures(files, view.state.selection.from, "pick")
+  view.focus()
+})
+
+// A file dropped beside the text, on the bar or the margin, would otherwise open in place of the page.
+for (const type of ["dragover", "drop"]) {
+  addEventListener(type, event => {
+    if (event.dataTransfer?.types.includes("Files")) event.preventDefault()
+  })
+}
+
 // Arrow keys move along the bar, the usual toolbar pattern.
 el("bar").addEventListener("keydown", event => {
   const items = [...el("bar").querySelectorAll("button:not(:disabled), select")]
@@ -455,6 +622,7 @@ function syncToolbar() {
     : block.type === S.nodes.heading ? String(block.attrs.level)
     : block.type === S.nodes.paragraph ? "paragraph" : ""
   el("style").disabled = !ready
+  el("picture").disabled = !ready
 }
 
 // ---------------------------------------------------------------- theme and the ··· panel

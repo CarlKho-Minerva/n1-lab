@@ -1,7 +1,7 @@
 // node --test editor/test   (from the repo root, after npm ci in editor/)
 import assert from "node:assert/strict"
 import test from "node:test"
-import {parse, schema, serialize} from "../src/markdown.js"
+import {parse, schema, serialize, shownSrc} from "../src/markdown.js"
 
 const {doc, paragraph, hard_break: br} = schema.nodes
 const p = (...parts) => paragraph.create(null, parts.map(x => (typeof x === "string" ? schema.text(x) : x)))
@@ -107,6 +107,46 @@ test("bullets are written with Obsidian's dash", () => {
   assert.equal(serialize(parse("* a\n* b")), "- a\n- b")
 })
 
-test("images are dropped, not fatal", () => {
-  assert.doesNotThrow(() => parse("before ![alt](http://example.com/x.png) after"))
+test("a picture is saved as a Markdown image Obsidian can open", () => {
+  const src = "attachments/0123456789abcdef.png"
+  for (const md of [`before ![](${src}) after`, `![a cat](${src} "on the sofa")`, `# Title ![](${src})`]) {
+    const back = parse(md)
+    assert.notEqual(back.firstChild.textContent, md, `"${md}" opened as plain text`)
+    let found = null
+    back.descendants(n => { if (n.type === schema.nodes.image) found = n })
+    assert.equal(found?.attrs.src, src, md)
+    assert.equal(serialize(back), md)
+  }
+})
+
+test("a picture after words stays where it was, whatever came before", () => {
+  const img = name => schema.nodes.image.create({src: `attachments/${name}`})
+  const a = "0123456789abcdef.png", b = "fedcba9876543210.jpg"
+  const cases = [
+    [[p("first"), p("Second", img(b), " more")], `first\n\nSecond![](attachments/${b}) more`],
+    [[p("here ", img(a)), p("Second", img(b))], `here ![](attachments/${a})\n\nSecond![](attachments/${b})`],
+    [[p("a"), schema.nodes.blockquote.create(null, p("quote ", img(a)))], `a\n\n> quote ![](attachments/${a})`],
+    [[p("a"), schema.nodes.bullet_list.create({tight: true}, schema.nodes.list_item.create(null, p("item ", img(a))))],
+      `a\n\n- item ![](attachments/${a})`],
+  ]
+  for (const [blocks, md] of cases) {
+    const original = doc.create(null, blocks)
+    assert.equal(serialize(original), md)
+    assert.ok(roundTrip(original).eq(original), md)
+  }
+})
+
+test("a picture from elsewhere keeps its link, so nothing is lost", () => {
+  assert.equal(serialize(parse("![x](https://example.com/a.png)")), "![x](https://example.com/a.png)")
+})
+
+test("the page shows n1's own pictures, and only those come in through pasted HTML", () => {
+  assert.equal(shownSrc("attachments/0123456789abcdef.jpg"), "/thoughttrace-attachments/0123456789abcdef.jpg")
+  assert.equal(shownSrc("https://example.com/a.png"), "https://example.com/a.png")
+  const read = src => schema.nodes.image.spec.parseDOM[0].getAttrs({getAttribute: name => (name === "src" ? src : null)})
+  assert.deepEqual(read("https://n1.example/thoughttrace-attachments/0123456789abcdef.png"),
+    {src: "attachments/0123456789abcdef.png", alt: null, title: null})
+  assert.deepEqual(read("/thoughttrace-attachments/0123456789abcdef.gif").src, "attachments/0123456789abcdef.gif")
+  assert.equal(read("https://example.com/photo.png"), false)
+  assert.equal(read("/thoughttrace-attachments/../app.py"), false)
 })

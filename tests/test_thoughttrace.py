@@ -15,6 +15,8 @@ import app
 import thoughttrace as tt
 from tools.thoughttrace_sync import apply_entry
 
+PNG = b"\x89PNG\r\n\x1a\n"                                     # enough of a PNG for the type check
+
 
 class ThoughtTraceTests(unittest.TestCase):
     def setUp(self):
@@ -58,6 +60,57 @@ class ThoughtTraceTests(unittest.TestCase):
             with self.subTest(change=list(change)):
                 with self.assertRaises(ValueError):
                     tt.save(self.con, {**self.entry, **change})
+
+    def test_pictures_are_checked_and_stored_once(self):
+        png = PNG + b"one"
+        name = tt.store_attachment(self.root, png)
+        self.assertRegex(name, r"^[0-9a-f]{16}\.png$")
+        self.assertEqual(tt.store_attachment(self.root, png), name)
+        self.assertEqual(len(list(tt.attachment_dir(self.root).iterdir())), 1)
+        self.assertEqual(tt.attachment_path(self.root, name).read_bytes(), png)
+        for kind, raw in {"jpg": b"\xff\xd8\xff\xe0jpeg", "gif": b"GIF89a....", "webp": b"RIFF\0\0\0\0WEBPVP8 "}.items():
+            self.assertTrue(tt.store_attachment(self.root, raw).endswith("." + kind))
+        for bad in (b"", b"<svg onload=alert(1)>", b"<html>", b"x" * 64, PNG + b"x" * tt.ATTACH_MAX):
+            with self.subTest(bad=bad[:12]):
+                with self.assertRaises(ValueError):
+                    tt.store_attachment(self.root, bad)
+        for bad_name in ("../journal.sqlite", "abc.png", "0123456789abcdef.svg", "0123456789abcdef.png/x"):
+            with self.subTest(name=bad_name):
+                with self.assertRaises(ValueError):
+                    tt.attachment_path(self.root, bad_name)
+
+    def test_pictures_ride_along_to_obsidian(self):
+        big = PNG + bytes(range(256)) * 2000                  # about 500 KB: several base64 pieces
+        names = [tt.store_attachment(self.root, raw) for raw in (PNG + b"small", big)]
+        body = "before\n\n![](attachments/%s) and ![a cat](attachments/%s \"t\")\n\n![](attachments/%s)" % (
+            names[0], names[1], "fedcba9876543210.png")            # the last one was never stored
+        saved = tt.save(self.con, {**self.entry, "body": body})
+        out = io.StringIO()
+        tt.export_delta(self.root, {}, out)
+        entry, done = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(done, {"complete": 1})
+        self.assertEqual(sorted(entry["attachments"]), sorted(names))
+        self.assertEqual(base64.b64decode(entry["attachments"][names[1]]), big)
+        vault = self.root / "vault"
+        vault.mkdir()
+        known = {}
+        apply_entry(vault, known, entry)
+        self.assertEqual((vault / "attachments" / names[1]).read_bytes(), big)
+        self.assertEqual((vault / (saved["day"] + ".md")).read_text(encoding="utf8").strip(), body)
+        # A picture Carl edited in Obsidian stays his; a later day linking the same picture changes nothing.
+        (vault / "attachments" / names[0]).write_bytes(b"edited in Obsidian")
+        apply_entry(vault, known, {**entry, "rev": 2, "body": body + "\n\nmore"})
+        self.assertEqual((vault / "attachments" / names[0]).read_bytes(), b"edited in Obsidian")
+        # Bytes that do not match their name never land.
+        with self.assertRaises(ValueError):
+            apply_entry(vault, {}, {**entry, "day": "2026-12-02",
+                                    "attachments": {"0123456789abcdef.png": base64.b64encode(b"wrong").decode()}})
+        self.assertFalse((vault / "attachments" / "0123456789abcdef.png").exists())
+
+    def test_old_entries_without_pictures_still_sync(self):
+        saved = tt.save(self.con, self.entry)
+        apply_entry(self.root, {}, saved)                     # no "attachments" key, as an older n1 sends
+        self.assertFalse((self.root / "attachments").exists())
 
 
 class EditorPageTests(unittest.TestCase):
@@ -119,3 +172,59 @@ class EditorPageTests(unittest.TestCase):
         src = re.search(rb'src="(/thoughttrace-assets/[^"]+)"', body).group(1).decode()
         self.assertEqual(self.get(src)[0], 403)
         self.assertEqual(self.get(src, {"X-OpenHost-Is-Owner": "true"})[0], 200)
+
+    def post(self, path, body, headers):
+        con = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
+        con.request("POST", path, body=body, headers=headers)
+        res = con.getresponse()
+        out = res.status, res.read()
+        con.close()
+        return out
+
+    def upload(self, raw, ctype="image/png", site="same-origin", length=None):
+        headers = {"Content-Type": ctype, "Sec-Fetch-Site": site}
+        if length is not None:
+            headers["Content-Length"] = str(length)
+        return self.post("/api/thoughttrace/attachment", raw, headers)
+
+    def test_page_may_show_its_own_pictures_only(self):
+        _, headers, _ = self.get("/thoughttrace")
+        self.assertIn("img-src 'self'", headers["Content-Security-Policy"])
+
+    def test_picture_upload_and_serving(self):
+        png = PNG + b"from the clipboard"
+        code, body = self.upload(png)
+        self.assertEqual(code, 200, body)
+        src = json.loads(body)["src"]
+        self.assertRegex(src, r"^attachments/[0-9a-f]{16}\.png$")
+        self.assertEqual(json.loads(self.upload(png)[1])["src"], src)      # the same picture is one file
+        code, headers, served = self.get("/thoughttrace-" + src)
+        self.assertEqual((code, served, headers["Content-Type"]), (200, png, "image/png"))
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(headers["Content-Security-Policy"], "default-src 'none'")
+        self.assertIn("immutable", headers["Cache-Control"])
+        for path in ("/thoughttrace-attachments/0123456789abcdef.png", "/thoughttrace-attachments/../app.py",
+                     "/thoughttrace-attachments/" + src.split("/")[1].replace(".png", ".svg")):
+            with self.subTest(path=path):
+                self.assertEqual(self.get(path)[0], 404)
+
+    def test_picture_upload_refusals(self):
+        cases = {
+            "an SVG": (self.upload(b"<svg onload=alert(1)>", "image/svg+xml"), 415),
+            "HTML calling itself a PNG": (self.upload(b"<html><script>", "image/png"), 415),
+            "not an image type": (self.upload(PNG + b"x", "text/plain"), 403),
+            "a cross-site page": (self.upload(PNG + b"x", site="cross-site"), 403),
+            "an empty body": (self.upload(b""), 400),
+            "a file over 10 MB": (self.upload(PNG + b"x" * 1024, length=tt.ATTACH_MAX + 1), 413),
+        }
+        for what, ((code, body), want) in cases.items():
+            with self.subTest(what=what):
+                self.assertEqual(code, want, body)
+        self.assertFalse(tt.attachment_dir(self.data).exists() and any(tt.attachment_dir(self.data).iterdir()))
+
+    def test_pictures_stay_behind_the_owner_guard(self):
+        name = tt.store_attachment(self.data, PNG + b"private")
+        (self.data / "owner_guard").write_text("enforce")
+        self.assertEqual(self.get(f"/thoughttrace-attachments/{name}")[0], 403)
+        self.assertEqual(self.upload(PNG + b"y")[0], 403)
+        self.assertEqual(self.get(f"/thoughttrace-attachments/{name}", {"X-OpenHost-Is-Owner": "true"})[0], 200)

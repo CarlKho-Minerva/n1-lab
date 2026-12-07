@@ -57,6 +57,7 @@ VOICE_HTML = os.path.join(HERE, "voice.html")                 # owned by the fro
 TT_HTML = os.path.join(HERE, "thoughttrace.html")
 TT_ASSETS = os.path.join(HERE, "thoughttrace-assets")         # built by editor/build.mjs; the name carries its hash
 TT_ASSET_RE = re.compile(r"^/thoughttrace-assets/(editor\.[0-9a-f]{12}\.js)$")
+TT_ATTACH_RE = re.compile(r"^/thoughttrace-attachments/([0-9a-f]{16}\.(png|jpg|gif|webp))$")
 VOICE_CLIP_RE = re.compile(r"^/api/voice/clip/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.wav$")
 
 
@@ -69,7 +70,7 @@ def thoughttrace_csp(page_bytes):
     pinned = "".join(f" 'sha256-{base64.b64encode(hashlib.sha256(s).digest()).decode()}'"
                      for s in re.findall(rb"<script>(.*?)</script>", page_bytes, re.S))
     return (f"default-src 'none'; script-src 'self'{pinned}; style-src 'unsafe-inline'; font-src 'self'; "
-            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
 
 # ---------------------------------------------------------------- content
@@ -884,6 +885,15 @@ class H(BaseHTTPRequestHandler):
                                      (("X-Content-Type-Options", "nosniff"),))
             except FileNotFoundError:
                 return self.not_found()
+        m = TT_ATTACH_RE.match(path)
+        if m:
+            try:
+                data = thoughttrace.attachment_path(DATA, m.group(1)).read_bytes()
+            except FileNotFoundError:
+                return self.not_found()
+            # A picture is only ever a picture: no sniffing into HTML, and no script even if opened alone.
+            return self.send(200, data, thoughttrace.ATTACH_TYPES[m.group(2)], "private, max-age=31536000, immutable",
+                             (("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "default-src 'none'")))
         if path == "/api/thoughttrace":
             return self.thoughttrace_entry(False)
         if path == "/voice":
@@ -980,6 +990,8 @@ class H(BaseHTTPRequestHandler):
             return
         if path == "/api/thoughttrace":
             return self.thoughttrace_entry(True)
+        if path == "/api/thoughttrace/attachment":
+            return self.thoughttrace_attachment()
         if path == "/api/voice/sample":
             return self.post_voice_sample()
         if path == "/api/read":
@@ -1076,6 +1088,32 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, '{"error":"Invalid entry or size"}', "application/json")
         except (OSError, thoughttrace.sqlite3.Error):
             return self.send(503, '{"error":"Journal storage unavailable"}', "application/json")
+
+    def thoughttrace_attachment(self):
+        """POST /api/thoughttrace/attachment: the picture's raw bytes. Answers {"src": "attachments/<name>"}."""
+        def fail(code, msg):
+            return self.send(code, json.dumps({"error": msg}), "application/json")
+        if self.cross_site() or self.headers.get_content_type().split("/", 1)[0] != "image":
+            return fail(403, "Same-origin picture upload required")
+        try:
+            n = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return fail(411, "Content-Length required")
+        if not 0 < n <= thoughttrace.ATTACH_MAX:
+            # Refuse without reading: a client that claims a big file and sends little must not hold a
+            # thread. The editor checks the size before sending, so its uploads never land here.
+            self.close_connection = True
+            return fail(413 if n > 0 else 400, "Picture is empty or larger than 10 MB")
+        raw = self.rfile.read(n)
+        if len(raw) != n:
+            return fail(400, "Picture arrived incomplete")
+        try:
+            name = thoughttrace.store_attachment(DATA, raw)
+        except ValueError as exc:
+            return fail(415, str(exc))
+        except OSError as exc:                          # loud: the editor tells Carl it did not keep the picture
+            return fail(503, f"Picture storage unavailable: {exc}")
+        return self.send(200, json.dumps({"src": f"attachments/{name}"}), "application/json")
 
     def post_voice_sample(self):
         """POST /api/voice/sample. Every failure path answers ok:false with a NOT SAVED error; never a silent 200."""

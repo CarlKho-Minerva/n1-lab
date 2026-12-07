@@ -1,10 +1,12 @@
 """Nightly direct OpenHost pull into a dedicated folder in Carl's Personal vault."""
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from zoneinfo import ZoneInfo
@@ -38,10 +40,43 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+ATTACH_NAME = re.compile(r"[0-9a-f]{16}\.(?:png|jpg|gif|webp)")
+
+
+def apply_attachments(folder, pictures):
+    """Write the day's pictures into ThoughtTrace/attachments before the note that links them. Each name is
+    the first 16 hex of the picture's SHA-256, so a picture already there is the same picture and is left
+    alone (one Carl edited in Obsidian stays his). Bytes that do not match their name are refused."""
+    if not isinstance(pictures, dict):
+        raise ValueError("Invalid attachments")
+    if not pictures:
+        return
+    target = folder / "attachments"
+    if target.is_symlink():
+        raise ValueError("ThoughtTrace/attachments is a symlink")
+    target.mkdir(mode=0o700, exist_ok=True)
+    for name, encoded in pictures.items():
+        if not isinstance(name, str) or not ATTACH_NAME.fullmatch(name) or not isinstance(encoded, str):
+            raise ValueError(f"Invalid attachment {name!r}")
+        path = target / name
+        if path.is_symlink():
+            raise ValueError(f"Unexpected link at attachments/{name}")
+        if path.exists():
+            continue
+        data = base64.b64decode(encoded, validate=True)
+        if digest(data)[:16] != name.split(".", 1)[0]:
+            raise ValueError(f"Attachment {name} does not match its contents")
+        try:
+            atomic(path, data, create=True)
+        except FileExistsError:
+            pass
+
+
 def apply_entry(folder, known, entry):
     day = dt.date.fromisoformat(entry["day"]).isoformat()
     if day != entry["day"] or type(entry["rev"]) is not int or entry["rev"] < 1:
         raise ValueError("Invalid date or revision")
+    apply_attachments(folder, entry.get("attachments", {}))
     path = folder / (day + ".md")
     new = (entry["body"] + ("\n" if not entry["body"].endswith("\n") else "")).encode()
     if path.is_symlink():

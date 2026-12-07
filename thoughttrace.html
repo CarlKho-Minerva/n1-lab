@@ -35,6 +35,8 @@ main{margin:0;padding:0}
 .ProseMirror hr{border:0;border-top:1px solid var(--line);margin:1.6em 0}
 .ProseMirror-hideselection *::selection{background:transparent}.ProseMirror-hideselection{caret-color:transparent}
 .ProseMirror-selectednode{outline:1px solid var(--quiet)}
+.ProseMirror img{max-width:100%;height:auto;max-height:70vh;vertical-align:bottom;border-radius:4px}
+.uploading{display:inline-block;padding:.1em .6em;border:1px dashed var(--line);border-radius:6px;color:var(--quiet);font-size:.85em}
 /* Fleeting thoughts: a finished thought blurs away slowly. Pointing at one with a moving mouse brings it
    back while you read it, selecting text shows what the selection covers, and the bar's fade button shows all. */
 .ProseMirror>:not(.live){opacity:.1;filter:blur(4px)}
@@ -102,8 +104,11 @@ button:focus-visible,select:focus-visible,a:focus-visible,input:focus-visible,su
     <button type="button" data-cmd="bullets" aria-label="Bulleted list" title="Bulleted list (Ctrl+Shift+8)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5h9M8 10h9M8 15h9"/><circle cx="4" cy="5" r=".9" fill="currentColor"/><circle cx="4" cy="10" r=".9" fill="currentColor"/><circle cx="4" cy="15" r=".9" fill="currentColor"/></svg></button>
     <button type="button" data-cmd="numbers" aria-label="Numbered list" title="Numbered list (Ctrl+Shift+7)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5h9M8 10h9M8 15h9M3.2 3.6 4.4 3v4M3 12.3c.3-.6 1.9-.7 1.9.3 0 .8-1.9 1.6-1.9 2.4h2"/></svg></button>
     <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="picture" aria-label="Add a picture" title="Add a picture (or paste or drop one)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.5" r="1.3"/><path d="m3.5 14.5 4-4 3 3 2-2 4 3.5"/></svg></button>
+    <input type="file" id="picker" accept="image/*" multiple hidden>
+    <span class="sep" aria-hidden="true"></span>
     <button type="button" id="fade" aria-label="Fade finished thoughts" title="Fade finished thoughts after 5 seconds" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14"/><path d="M3 10h10" opacity=".55"/><path d="M3 15h6" opacity=".25"/></svg></button>
-    <button type="button" id="theme"aria-label="Switch to white page" title="Switch to white page"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5v13a6.5 6.5 0 0 0 0-13z" fill="currentColor"/></svg></button>
+    <button type="button" id="theme" aria-label="Switch to white page" title="Switch to white page"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5v13a6.5 6.5 0 0 0 0-13z" fill="currentColor"/></svg></button>
     <button type="button" id="more" aria-label="Entry options" title="Entry options" aria-expanded="false" aria-controls="panel"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1" fill="currentColor"/><circle cx="10" cy="10" r="1" fill="currentColor"/><circle cx="15.5" cy="10" r="1" fill="currentColor"/></svg></button>
   </div>
   <div id="panel" hidden>
@@ -121,6 +126,6 @@ button:focus-visible,select:focus-visible,a:focus-visible,input:focus-visible,su
   <pre id="theirs"></pre>
   <button type="button" id="merge">Save my version</button>
 </section>
-<script src="/thoughttrace-assets/editor.53defc11004c.js" defer></script>
+<script src="/thoughttrace-assets/editor.d31360f4f771.js" defer></script>
 </body>
 </html>
