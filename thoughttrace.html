@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ThoughtTrace · n1 Labs</title>
+<style>
+@font-face{font-family:Geist;src:url(/fonts/geist.woff2)}@font-face{font-family:Mono;src:url(/fonts/geist-mono.woff2)}
+:root{color-scheme:light dark;--bg:#faf8f2;--ink:#292c25;--line:#d7d7c9;--muted:#5b6355;--accent:#3a634e}
+@media(prefers-color-scheme:dark){:root{--bg:#20231f;--ink:#ebeade;--line:#42483c;--muted:#b0b6a8;--accent:#a8cfb1}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px Geist,system-ui,sans-serif}main{max-width:840px;margin:auto;padding:0 clamp(18px,5vw,50px) 4rem}
+nav,footer,.actions{display:flex;align-items:center;justify-content:space-between;gap:.8rem;flex-wrap:wrap}nav{padding:22px 0;border-bottom:1px solid var(--line)}
+a,button,input{color:var(--accent)}a{text-decoration:none}button,input{border:1px solid var(--line);border-radius:6px;padding:.52rem .75rem;background:transparent;font:inherit}
+button,summary{cursor:pointer}a:focus-visible,button:focus-visible,textarea:focus-visible,summary:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+h1{font:normal clamp(44px,7vw,66px)/1.1 Georgia,serif;letter-spacing:-.055em;margin:clamp(34px,7vh,76px) 0 8px}
+#dateLabel{color:var(--muted);margin:0 0 28px}textarea{font:21px/1.65 Georgia,serif;resize:vertical;width:100%;min-height:42vh;background:transparent;border:none;color:inherit;padding:6px 2px}
+footer,details{border-top:1px solid var(--line);padding:15px 0;color:var(--muted)}footer{font:12px Mono,monospace}summary{color:var(--accent)}
+dl{display:grid;grid-template-columns:1fr auto;gap:8px;max-width:28em}dd{margin:0;font-variant-numeric:tabular-nums}details p,#conflict p{font-size:14px}#conflict{padding:16px;border:1px solid var(--line)}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto}
+</style>
+<main>
+<nav><a href="/">← n1 Labs</a><input type="date" id="day" aria-label="Journal date"></nav>
+<h1>ThoughtTrace</h1><p id="dateLabel"></p>
+<textarea id="editor" aria-label="Daily writing" placeholder="Start anywhere…" disabled spellcheck="true"></textarea>
+<footer><span id="status" role="status">Opening entry…</span><span id="count">0 words</span></footer>
+<section id="conflict" hidden><strong>Two versions of this entry</strong><p>Your draft is in the editor. The latest n1 copy is below. Combine the text you want to keep, then save.</p><pre id="theirs"></pre><button id="merge">Save my merged version</button></section>
+<details><summary>Writing insights</summary><dl id="metrics"></dl><p>Counts cover edits inside this notebook. A pause is a gap of at least five seconds between edits while the editor has focus.</p></details>
+<div class="actions"><button id="download">Download Markdown</button><button id="retry" hidden>Retry save</button></div>
+</main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const selected=new URLSearchParams(location.search).get('day')||today;
+const input=el('editor'), picker=el('day');
+picker.value=selected;
+if(!picker.value) picker.value=today;
+const day=picker.value, key='thoughttrace.v1.'+day;
+el('dateLabel').textContent=new Date(day+'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'});
+picker.onchange=()=>{if(picker.value)location.search='?day='+picker.value};
+const names={typed:'Typed insertions',pasted:'Pastes',deletions:'Deletion actions',pauses:'Writing pauses'};
+let entry={day,rev:0,body:'',metrics:{typed:0,pasted:0,deletions:0,pauses:0}},edit=0,dirty=false,busy=false,conflicting=null,last=null,timer;
+function status(text){el('status').textContent=text}
+function render(){
+  el('count').textContent=(input.value.trim().match(/\S+/gu)||[]).length+' words';
+  el('metrics').replaceChildren();
+  for(const [k,label] of Object.entries(names)){
+    const dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=label;dd.textContent=entry.metrics[k];el('metrics').append(dt,dd)
+  }
+}
+function backup(){
+  try{localStorage.setItem(key,JSON.stringify(entry));return true}
+  catch{status('Device storage unavailable · keep this tab open');return false}
+}
+function schedule(){clearTimeout(timer);timer=setTimeout(save,700)}
+async function fetchEntry(){
+  const r=await fetch('/api/thoughttrace?day='+day,{cache:'no-store'});
+  if(!r.ok)throw Error('n1 unavailable');
+  return r.json()
+}
+async function save(){
+  if(!dirty||busy||conflicting)return;
+  busy=true;const version=edit;
+  try{
+    const res=await fetch('/api/thoughttrace',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(entry)});
+    if(res.status===409){
+      conflicting=await fetchEntry();
+      el('theirs').textContent=conflicting.body;el('conflict').hidden=false;
+      status('Conflict · your draft is retained');return
+    }
+    if(!res.ok)throw Error(res.status===413||res.status===400?'Entry rejected · download a copy':'n1 unavailable');
+    const saved=await res.json();entry.rev=saved.rev;
+    if(edit===version){
+      dirty=false;try{localStorage.removeItem(key)}catch{}
+      status('Saved to private n1');el('retry').hidden=true
+    }else{backup();schedule()}
+  }catch(e){status(e.message+' · changes pending');el('retry').hidden=false}
+  finally{busy=false}
+}
+el('merge').onclick=()=>{entry.rev=conflicting.rev;conflicting=null;el('conflict').hidden=true;backup();save()};
+el('retry').onclick=save;addEventListener('online',save);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)save()});
+input.onblur=()=>{last=null;save()};
+input.oninput=e=>{
+  const now=performance.now();if(last!==null&&now-last>=5000)entry.metrics.pauses++;last=now;
+  if(e.inputType==='insertText'&&!e.isComposing)entry.metrics.typed++;
+  if(e.inputType==='insertFromPaste')entry.metrics.pasted++;
+  if((e.inputType||'').startsWith('delete'))entry.metrics.deletions++;
+  entry.body=input.value;dirty=true;edit++;
+  if(backup())status('Saved on this device · syncing');render();schedule()
+};
+el('download').onclick=()=>{const a=document.createElement('a');const u=URL.createObjectURL(new Blob([input.value],{type:'text/markdown'}));a.href=u;a.download=day+'.md';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
+async function open(){
+  let draft;
+  try{const raw=localStorage.getItem(key);draft=raw?JSON.parse(raw):null}
+  catch{status('Device storage unreadable · entry locked');return}
+  try{const remote=await fetchEntry();entry=draft||remote;status('Private n1 notebook')}
+  catch{if(!draft){status('Cannot load this entry · reload to retry');return}entry=draft;status('Offline · device draft restored')}
+  input.value=entry.body;input.disabled=false;render();
+  if(draft){dirty=true;save()}
+}
+if(navigator.locks) navigator.locks.request(key,{ifAvailable:true},async lock=>{
+  if(!lock){status('This entry is open in another tab');return}
+  await open();await new Promise(()=>{})
+});else status('This browser needs Web Locks to edit safely');
+</script></html>

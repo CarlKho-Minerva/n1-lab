@@ -45,6 +45,7 @@ pull)
     *EMPTY*) echo "reads: none logged yet" ;;
     *) echo "FAIL: unexpected reading-log state from the zone: '$rstate'" >&2; exit 1 ;;
   esac
+  python3 tools/thoughttrace_sync.py
   ;;
 *) echo "usage: tools/push.sh push|pull|push-reviewer" >&2; exit 2 ;;
 esac

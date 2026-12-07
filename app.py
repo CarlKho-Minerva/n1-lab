@@ -36,6 +36,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import reviewer_auth
+import thoughttrace
+from contextlib import closing
 import voice_store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -352,6 +354,7 @@ def index_page():
                  '<span class="eyebrow">collection only</span></div><h3>Record labelled voice samples</h3>'
                  '<p>Label clips as me, someone else, a replay, background or a mention. Saved privately on this '
                  'zone; nothing is trained or verified here.</p></a>')
+    parts.append('<a class="card" href="/thoughttrace"><h3>ThoughtTrace</h3><p>Open your daily writing notebook.</p></a>')
     todo = []
     for e in exps:
         for slug in e.get("tasks", []):
@@ -856,6 +859,11 @@ class H(BaseHTTPRequestHandler):
             return
         if path == "/":
             return self.send(200, index_page())
+        if path == "/thoughttrace":
+            with open(os.path.join(HERE, "thoughttrace.html"), "rb") as f:
+                return self.send(200, f.read(), extra=(("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"),))
+        if path == "/api/thoughttrace":
+            return self.thoughttrace_entry(False)
         if path == "/voice":
             try:
                 with open(VOICE_HTML, "rb") as fh:
@@ -948,6 +956,8 @@ class H(BaseHTTPRequestHandler):
             return self.reviewer_post(path)
         if self.owner_only():
             return
+        if path == "/api/thoughttrace":
+            return self.thoughttrace_entry(True)
         if path == "/api/voice/sample":
             return self.post_voice_sample()
         if path == "/api/read":
@@ -1021,6 +1031,29 @@ class H(BaseHTTPRequestHandler):
         except OSError as exc:
             return self.send(500, json.dumps({"error": f"could not write: {exc}"}), "application/json")
         return self.send(200, '{"ok":true}', "application/json")
+
+    def thoughttrace_entry(self, writing):
+        try:
+            if writing:
+                if self.cross_site() or self.headers.get_content_type() != "application/json":
+                    return self.send(403, '{"error":"Same-origin JSON required"}', "application/json")
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= thoughttrace.MAX_BODY:
+                    return self.send(413, '{"error":"Entry too large"}', "application/json")
+                payload = json.loads(self.rfile.read(size))
+            with closing(thoughttrace.connect(DATA)) as con:
+                if writing:
+                    result = thoughttrace.save(con, payload)
+                else:
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    result = thoughttrace.read(con, query["day"][0])
+            return self.send(200, json.dumps(result), "application/json")
+        except thoughttrace.Conflict as exc:
+            return self.send(409, json.dumps({"error": str(exc)}), "application/json")
+        except (KeyError, TypeError, ValueError, IndexError):
+            return self.send(400, '{"error":"Invalid entry or size"}', "application/json")
+        except (OSError, thoughttrace.sqlite3.Error):
+            return self.send(503, '{"error":"Journal storage unavailable"}', "application/json")
 
     def post_voice_sample(self):
         """POST /api/voice/sample. Every failure path answers ok:false with a NOT SAVED error; never a silent 200."""
