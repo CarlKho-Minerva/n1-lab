@@ -83,7 +83,9 @@ const today = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
 }).format(new Date())
 const asked = new URLSearchParams(location.search).get("day")
-const day = /^\d{4}-\d{2}-\d{2}$/.test(asked || "") ? asked : today
+// A real calendar day only: 2026-02-31 has the right shape but would open nothing.
+const realDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s || "") && new Date(s + "T12:00:00Z").toISOString().slice(0, 10) === s
+const day = realDay(asked) ? asked : today
 const key = "thoughttrace.v1." + day
 const NAMES = {typed: "Typed insertions", pasted: "Pastes", deletions: "Deletion actions", pauses: "Writing pauses"}
 
@@ -294,7 +296,9 @@ edge.addEventListener("click", () => {
   showDock()
   dock.querySelector("button, select").focus()
 })
-edge.addEventListener("focus", showDock)
+// Only a keyboard focus opens the bar here. A tap focuses the strip just before its click, and opening on
+// that focus made the click see an open bar and close it again: on Android the bar never appeared.
+edge.addEventListener("focus", () => { if (edge.matches(":focus-visible")) showDock() })
 
 // A tap or click outside the bar closes it on a phone, where there is no hover to end.
 document.addEventListener("pointerdown", event => {

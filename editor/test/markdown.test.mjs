@@ -63,6 +63,14 @@ test("Obsidian tags and wikilinks survive", () => {
   assert.equal(roundTrip(doc.create(null, p(text))).textContent, text)
 })
 
+test("a wikilink keeps its exact name, even with characters Markdown would escape", () => {
+  for (const text of ["see [[_draft notes]] later", "see [[a*b]] later", "see [[x~y]] later"]) {
+    const md = serialize(doc.create(null, p(text)))
+    assert.equal(md, text)
+    assert.equal(serialize(parse(md)), md)
+  }
+})
+
 test("formatting written with the toolbar is stable across saves", () => {
   const samples = [
     "# Heading\n\nBody with **bold**, *italic* and <u>underline</u>.",

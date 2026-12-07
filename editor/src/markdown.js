@@ -83,7 +83,8 @@ const serializer = new MarkdownSerializer({
     const lineStart = index === 0 || parent.child(index - 1).type === schema.nodes.hard_break
     let out = state.esc(lineStart ? node.text.replace(/^[ \t]+/, "") : node.text, lineStart)
     if (lineStart) out = escapeLineStart(out)
-    state.text(out.replace(WIKILINK, "[[$1]]"), false)
+    // Inside a link the name must stay exactly as typed, or Obsidian looks for a different note.
+    state.text(out.replace(WIKILINK, (_, name) => `[[${name.replace(/\\(.)/g, "$1")}]]`), false)
   },
 }, {
   ...defaultMarkdownSerializer.marks,
