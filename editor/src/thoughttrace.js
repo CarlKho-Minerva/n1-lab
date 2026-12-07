@@ -1,0 +1,501 @@
+// ThoughtTrace: a black page for the daily dump. The formatting bar stays hidden until the pointer
+// reaches the top edge (or the top strip is tapped on a phone), and hides again once writing resumes.
+// Saving is quiet when it works and loud when it does not.
+import {baseKeymap, setBlockType, toggleMark} from "prosemirror-commands"
+import {history, redo, undo} from "prosemirror-history"
+import {
+  inputRules, textblockTypeInputRule, undoInputRule, wrappingInputRule,
+} from "prosemirror-inputrules"
+import {keymap} from "prosemirror-keymap"
+import {liftListItem, sinkListItem, splitListItem, wrapInList} from "prosemirror-schema-list"
+import {EditorState, Selection} from "prosemirror-state"
+import {EditorView} from "prosemirror-view"
+import {parse, schema, serialize} from "./markdown.js"
+
+const S = schema
+const el = id => document.getElementById(id)
+const REVEAL_PX = 56            // how close to the top edge the pointer must come to show the bar
+const PAUSE_MS = 5000           // a gap this long between edits, while writing, counts as a pause
+const SAVE_MS = 700
+const BACKUP_MS = 300
+const PROGRAMMATIC = "thoughttrace-programmatic"
+
+// ---------------------------------------------------------------- commands
+
+function toggleList(type) {
+  const attrs = type === S.nodes.ordered_list ? {order: 1, tight: true} : {tight: true}
+  return (state, dispatch) => {
+    const {$from} = state.selection
+    for (let d = $from.depth; d > 0; d--) {
+      const node = $from.node(d)
+      if (node.type !== S.nodes.bullet_list && node.type !== S.nodes.ordered_list) continue
+      if (node.type === type) return liftListItem(S.nodes.list_item)(state, dispatch)
+      if (dispatch) dispatch(state.tr.setNodeMarkup($from.before(d), type, {...attrs, tight: node.attrs.tight}))
+      return true
+    }
+    return wrapInList(type, attrs)(state, dispatch)
+  }
+}
+
+const blockCommand = value => (value === "paragraph"
+  ? setBlockType(S.nodes.paragraph)
+  : setBlockType(S.nodes.heading, {level: Number(value)}))
+
+const COMMANDS = {
+  undo,
+  redo,
+  bold: toggleMark(S.marks.strong),
+  italic: toggleMark(S.marks.em),
+  underline: toggleMark(S.marks.underline),
+  bullets: toggleList(S.nodes.bullet_list),
+  numbers: toggleList(S.nodes.ordered_list),
+}
+const MARK_OF = {bold: S.marks.strong, italic: S.marks.em, underline: S.marks.underline}
+
+function hardBreak(state, dispatch) {
+  if (dispatch) dispatch(state.tr.replaceSelectionWith(S.nodes.hard_break.create()).scrollIntoView())
+  return true
+}
+
+const keys = {
+  "Mod-z": undo, "Mod-y": redo, "Shift-Mod-z": redo, Backspace: undoInputRule,
+  "Mod-b": COMMANDS.bold, "Mod-i": COMMANDS.italic, "Mod-u": COMMANDS.underline,
+  "Mod-Alt-0": blockCommand("paragraph"), "Mod-Alt-1": blockCommand("1"),
+  "Mod-Alt-2": blockCommand("2"), "Mod-Alt-3": blockCommand("3"),
+  "Mod-Shift-8": COMMANDS.bullets, "Mod-Shift-7": COMMANDS.numbers,
+  "Shift-Enter": hardBreak, "Mod-Enter": hardBreak,
+  Enter: splitListItem(S.nodes.list_item),
+  Tab: sinkListItem(S.nodes.list_item), "Shift-Tab": liftListItem(S.nodes.list_item),
+}
+
+const rules = inputRules({rules: [
+  wrappingInputRule(/^\s*([-+*])\s$/, S.nodes.bullet_list, {tight: true}),
+  wrappingInputRule(/^(\d+)\.\s$/, S.nodes.ordered_list, m => ({order: Number(m[1]), tight: true}),
+    (m, node) => node.childCount + node.attrs.order === Number(m[1])),
+  textblockTypeInputRule(/^(#{1,3})\s$/, S.nodes.heading, m => ({level: m[1].length})),
+]})
+
+const plugins = [rules, history(), keymap(keys), keymap(baseKeymap)]
+
+// ---------------------------------------------------------------- the entry and its saving
+
+const today = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
+}).format(new Date())
+const asked = new URLSearchParams(location.search).get("day")
+const day = /^\d{4}-\d{2}-\d{2}$/.test(asked || "") ? asked : today
+const key = "thoughttrace.v1." + day
+const NAMES = {typed: "Typed insertions", pasted: "Pastes", deletions: "Deletion actions", pauses: "Writing pauses"}
+
+let entry = {day, rev: 0, body: "", metrics: {typed: 0, pasted: 0, deletions: 0, pauses: 0}}
+let ready = false, dirty = false, busy = false, conflicting = null
+let edit = 0, lastEdit = null, intent = null, saveTimer, backupTimer
+
+function status(text) { el("status").textContent = text }
+
+function warn(text, retry = false) {
+  el("warning").querySelector("span").textContent = text
+  el("retry").hidden = !retry
+  el("warning").hidden = false
+  status(text)
+}
+
+function clearWarning() { el("warning").hidden = true }
+
+function backup() {
+  clearTimeout(backupTimer)
+  if (!dirty) return true
+  entry.body = serialize(view.state.doc)
+  try {
+    localStorage.setItem(key, JSON.stringify(entry))
+    return true
+  } catch {
+    warn("This device cannot keep a draft. Keep the tab open until it saves.")
+    return false
+  }
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(save, SAVE_MS)
+}
+
+async function fetchEntry() {
+  const r = await fetch("/api/thoughttrace?day=" + day, {cache: "no-store"})
+  if (!r.ok) throw Error("n1 is unreachable")
+  return r.json()
+}
+
+async function save() {
+  clearTimeout(saveTimer)
+  if (!dirty || busy || conflicting) return
+  busy = true
+  const version = edit
+  entry.body = serialize(view.state.doc)
+  try {
+    const res = await fetch("/api/thoughttrace", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(entry),
+    })
+    if (res.status === 409) {
+      conflicting = await fetchEntry()
+      el("theirs").textContent = conflicting.body
+      el("conflict").hidden = false
+      clearWarning()                                          // the conflict box says it; one notice at a time
+      backup()
+      status("Two versions of this day. Your draft is kept on this device.")
+      return
+    }
+    if (!res.ok) {
+      throw Error(res.status === 400 || res.status === 413
+        ? "n1 refused this entry (too large?). Download a copy from the ··· menu."
+        : "n1 is unreachable")
+    }
+    const saved = await res.json()
+    entry.rev = saved.rev
+    if (edit === version) {
+      dirty = false
+      try { localStorage.removeItem(key) } catch { /* the draft only lingers */ }
+      status("Saved to private n1")
+      clearWarning()
+    } else {
+      scheduleSave()
+    }
+  } catch (err) {
+    backup()
+    warn(err.message + ". Changes are kept on this device and will retry.", true)
+  } finally {
+    busy = false
+  }
+}
+
+function noteEdit(tr) {
+  const now = performance.now()
+  if (lastEdit !== null && now - lastEdit >= PAUSE_MS) entry.metrics.pauses++
+  lastEdit = now
+  const ui = tr.getMeta("uiEvent")
+  if (ui === "paste") entry.metrics.pasted++
+  else if (ui === "cut") entry.metrics.deletions++
+  else if (intent && now - intent.at < 1000) entry.metrics[intent.kind]++
+  intent = null
+  dirty = true
+  edit++
+  clearTimeout(backupTimer)
+  backupTimer = setTimeout(backup, BACKUP_MS)
+  scheduleSave()
+  if (!el("panel").hidden) renderPanel()
+}
+
+// ---------------------------------------------------------------- the editor
+
+const view = new EditorView(el("editor"), {
+  state: EditorState.create({schema: S, plugins}),
+  editable: () => ready,
+  attributes: state => {
+    const empty = state.doc.childCount === 1 && state.doc.firstChild.isTextblock && !state.doc.firstChild.content.size
+    return {
+      "aria-label": "Daily writing", "aria-multiline": "true", role: "textbox", spellcheck: "true",
+      class: empty ? "empty" : "",
+    }
+  },
+  handleTextInput(v) {
+    if (!v.composing) intent = {kind: "typed", at: performance.now()}
+    return false
+  },
+  handleKeyDown(v, event) {
+    if ((event.key === "Backspace" || event.key === "Delete") && !event.isComposing) {
+      intent = {kind: "deletions", at: performance.now()}
+    }
+    return false
+  },
+  handleDOMEvents: {
+    blur() {
+      lastEdit = null
+      save()
+      return false
+    },
+  },
+  dispatchTransaction(tr) {
+    view.updateState(view.state.apply(tr))
+    if (tr.docChanged && !tr.getMeta(PROGRAMMATIC)) {
+      noteEdit(tr)
+      quietDock()
+    }
+    syncToolbar()
+  },
+})
+
+function load(markdown) {
+  const doc = parse(markdown)
+  view.updateState(EditorState.create({schema: S, doc, plugins, selection: Selection.atEnd(doc)}))
+  syncToolbar()
+}
+
+// ---------------------------------------------------------------- the floating bar
+
+const dock = el("dock"), edge = el("edge"), panel = el("panel")
+let hideTimer, pointerNear = false, lastPointer = null   // lastPointer: where the mouse last was
+
+function isOpen() { return dock.classList.contains("open") }
+
+function showDock() {
+  clearTimeout(hideTimer)
+  if (isOpen()) return
+  dock.classList.add("open")
+  edge.setAttribute("aria-expanded", "true")
+  syncToolbar()
+}
+
+function hideDock(force = false) {
+  clearTimeout(hideTimer)
+  if (!force && (!panel.hidden || pointerNear || dock.contains(document.activeElement))) return
+  closePanel()
+  dock.classList.remove("open")
+  edge.setAttribute("aria-expanded", "false")
+}
+
+function hideSoon(ms = 350) {
+  clearTimeout(hideTimer)
+  hideTimer = setTimeout(() => hideDock(), ms)
+}
+
+// Writing again puts the bar away, unless the pointer is resting on it or a menu is open.
+function quietDock() {
+  if (!isOpen() || !panel.hidden || dock.contains(document.activeElement)) return
+  if (lastPointer && overBar(lastPointer)) return
+  pointerNear = false
+  hideDock()
+}
+
+function overBar({x, y}) {
+  const r = el("bar").getBoundingClientRect()
+  return x >= r.left - 16 && x <= r.right + 16 && y <= r.bottom + 16
+}
+
+addEventListener("pointermove", event => {
+  if (event.pointerType === "touch") return
+  lastPointer = {x: event.clientX, y: event.clientY}
+  pointerNear = event.clientY <= REVEAL_PX || (isOpen() && overBar(lastPointer))
+  if (event.clientY <= REVEAL_PX) showDock()
+  else if (pointerNear) clearTimeout(hideTimer)
+  else if (isOpen()) hideSoon()
+}, {passive: true})
+
+document.documentElement.addEventListener("mouseleave", () => {
+  pointerNear = false
+  if (isOpen()) hideSoon(600)
+})
+
+edge.addEventListener("click", () => {
+  if (isOpen()) {
+    hideDock(true)
+    view.focus()
+    return
+  }
+  showDock()
+  dock.querySelector("button, select").focus()
+})
+edge.addEventListener("focus", showDock)
+
+// A tap or click outside the bar closes it on a phone, where there is no hover to end.
+document.addEventListener("pointerdown", event => {
+  if (isOpen() && !dock.contains(event.target) && event.target !== edge) {
+    pointerNear = false
+    hideDock(true)
+  }
+})
+
+dock.addEventListener("focusout", event => {
+  if (!dock.contains(event.relatedTarget) && event.relatedTarget !== edge) hideSoon(150)
+})
+
+// Buttons act on the editor without taking its focus or selection.
+el("bar").addEventListener("mousedown", event => {
+  if (event.target.closest("button")) event.preventDefault()
+})
+
+el("bar").addEventListener("click", event => {
+  const button = event.target.closest("button[data-cmd]")
+  if (!button || button.disabled) return
+  COMMANDS[button.dataset.cmd](view.state, view.dispatch, view)
+  view.focus()
+})
+
+el("style").addEventListener("change", event => {
+  blockCommand(event.target.value)(view.state, view.dispatch, view)
+  view.focus()
+})
+
+// Arrow keys move along the bar, the usual toolbar pattern.
+el("bar").addEventListener("keydown", event => {
+  const items = [...el("bar").querySelectorAll("button:not(:disabled), select")]
+  const i = items.indexOf(document.activeElement)
+  if (i < 0 || event.target.tagName === "SELECT" && (event.key === "ArrowUp" || event.key === "ArrowDown")) return
+  const to = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: items.length - 1}[event.key]
+  if (to === undefined) return
+  event.preventDefault()
+  items[(to + items.length) % items.length].focus()
+})
+
+document.addEventListener("keydown", event => {
+  if (event.key === "F10" && event.altKey) {                  // the usual shortcut into an editor toolbar
+    event.preventDefault()
+    showDock()
+    dock.querySelector("button, select").focus()
+  } else if (event.key === "Escape" && isOpen()) {
+    if (!panel.hidden) {
+      closePanel()
+      el("more").focus()
+    } else {
+      hideDock(true)
+      view.focus()
+    }
+  }
+})
+
+function markActive(state, type) {
+  const {from, to, empty, $from} = state.selection
+  return empty ? Boolean(type.isInSet(state.storedMarks || $from.marks())) : state.doc.rangeHasMark(from, to, type)
+}
+
+function syncToolbar() {
+  if (!isOpen()) return
+  const state = view.state
+  for (const button of el("bar").querySelectorAll("button[data-cmd]")) {
+    const name = button.dataset.cmd
+    button.disabled = !ready || !COMMANDS[name](state)
+    if (MARK_OF[name]) button.setAttribute("aria-pressed", String(markActive(state, MARK_OF[name])))
+  }
+  const {$from, $to} = state.selection
+  const block = $from.sameParent($to) ? $from.parent : null
+  el("style").value = !block ? ""
+    : block.type === S.nodes.heading ? String(block.attrs.level)
+    : block.type === S.nodes.paragraph ? "paragraph" : ""
+  el("style").disabled = !ready
+}
+
+// ---------------------------------------------------------------- theme and the ··· panel
+
+const root = document.documentElement
+function paintTheme() {
+  const light = root.dataset.theme === "light"
+  el("theme").setAttribute("aria-label", light ? "Switch to black page" : "Switch to white page")
+  el("theme").title = el("theme").getAttribute("aria-label")
+  document.querySelector('meta[name="theme-color"]').content = light ? "#ffffff" : "#000000"
+}
+el("theme").addEventListener("click", () => {
+  const light = root.dataset.theme !== "light"
+  if (light) root.dataset.theme = "light"
+  else delete root.dataset.theme
+  try { localStorage.setItem("thoughttrace.theme", light ? "light" : "dark") } catch { /* default next time */ }
+  paintTheme()
+})
+paintTheme()
+
+function words() {
+  const doc = view.state.doc
+  return (doc.textBetween(0, doc.content.size, " ", " ").match(/\S+/gu) || []).length
+}
+
+function renderPanel() {
+  const n = words()
+  el("count").textContent = n === 1 ? "1 word" : n + " words"
+  el("metrics").replaceChildren(...Object.entries(NAMES).flatMap(([k, label]) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd")
+    dt.textContent = label
+    dd.textContent = entry.metrics[k]
+    return [dt, dd]
+  }))
+}
+
+function closePanel() {
+  panel.hidden = true
+  el("more").setAttribute("aria-expanded", "false")
+}
+
+el("more").addEventListener("click", () => {
+  if (!panel.hidden) return closePanel()
+  renderPanel()
+  panel.hidden = false
+  el("more").setAttribute("aria-expanded", "true")
+  showDock()
+})
+
+el("day").value = day
+el("day").addEventListener("change", () => {
+  if (el("day").value) location.search = "?day=" + el("day").value
+})
+
+el("download").addEventListener("click", () => {
+  const a = document.createElement("a")
+  const url = URL.createObjectURL(new Blob([serialize(view.state.doc)], {type: "text/markdown"}))
+  a.href = url
+  a.download = day + ".md"
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+})
+
+el("merge").addEventListener("click", () => {
+  entry.rev = conflicting.rev
+  conflicting = null
+  el("conflict").hidden = true
+  dirty = true
+  backup()
+  save()
+})
+
+el("retry").addEventListener("click", save)
+addEventListener("online", save)
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    backup()
+    save()
+  }
+})
+addEventListener("pagehide", backup)
+
+// ---------------------------------------------------------------- opening the day
+
+document.title = day === today ? "ThoughtTrace" : "ThoughtTrace · " + day
+
+async function open() {
+  let draft
+  try {
+    const raw = localStorage.getItem(key)
+    draft = raw ? JSON.parse(raw) : null
+  } catch {
+    warn("This device's saved draft could not be read, so the entry stays locked. Reload to try again.")
+    return
+  }
+  try {
+    entry = draft || await fetchEntry()
+    status("Private n1 notebook")
+  } catch {
+    if (!draft) {
+      warn("Cannot load this day from n1. Reload to try again.")
+      return
+    }
+    entry = draft
+    warn("Offline. Your draft from this device is open and will save when n1 answers.", true)
+  }
+  load(entry.body)
+  ready = true
+  view.setProps({})                                           // re-evaluate editable
+  view.focus()
+  if (draft) {
+    dirty = true
+    save()
+  }
+}
+
+if (navigator.locks) {
+  navigator.locks.request(key, {ifAvailable: true}, async lock => {
+    if (!lock) {
+      warn("This day is open in another tab. Write there, or close it and reload here.")
+      return
+    }
+    await open()
+    await new Promise(() => {})                                 // hold the lock while the page lives
+  })
+} else {
+  warn("This browser cannot lock the entry between tabs, so editing is off here.")
+}

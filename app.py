@@ -22,6 +22,7 @@ Content lives OUTSIDE this repo, in the app's data dir, and is re-read on every 
     $OPENHOST_APP_DATA_DIR/owner_guard                 optional; "enforce" makes owner pages demand the router's owner mark
 Copy content in with `oh app ssh` (tools/push.sh). The repo holds code and sample data only.
 """
+import base64
 import hashlib
 import hmac
 import html
@@ -53,11 +54,23 @@ FILE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 MAX_BODY = 64 * 1024
 LOCK = threading.Lock()
 VOICE_HTML = os.path.join(HERE, "voice.html")                 # owned by the frontend; served as-is
+TT_HTML = os.path.join(HERE, "thoughttrace.html")
+TT_ASSETS = os.path.join(HERE, "thoughttrace-assets")         # built by editor/build.mjs; the name carries its hash
+TT_ASSET_RE = re.compile(r"^/thoughttrace-assets/(editor\.[0-9a-f]{12}\.js)$")
 VOICE_CLIP_RE = re.compile(r"^/api/voice/clip/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.wav$")
 
 
 def voice():
     return voice_store.VoiceStore(os.path.join(DATA, "voice"))
+
+
+def thoughttrace_csp(page_bytes):
+    """Scripts: same-origin files plus exactly the inline scripts this page ships, pinned by hash."""
+    pinned = "".join(f" 'sha256-{base64.b64encode(hashlib.sha256(s).digest()).decode()}'"
+                     for s in re.findall(rb"<script>(.*?)</script>", page_bytes, re.S))
+    return (f"default-src 'none'; script-src 'self'{pinned}; style-src 'unsafe-inline'; font-src 'self'; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+
 
 # ---------------------------------------------------------------- content
 
@@ -860,8 +873,17 @@ class H(BaseHTTPRequestHandler):
         if path == "/":
             return self.send(200, index_page())
         if path == "/thoughttrace":
-            with open(os.path.join(HERE, "thoughttrace.html"), "rb") as f:
-                return self.send(200, f.read(), extra=(("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"),))
+            with open(TT_HTML, "rb") as f:
+                body = f.read()
+            return self.send(200, body, extra=(("Content-Security-Policy", thoughttrace_csp(body)),))
+        m = TT_ASSET_RE.match(path)
+        if m:
+            try:
+                with open(os.path.join(TT_ASSETS, m.group(1)), "rb") as f:
+                    return self.send(200, f.read(), "text/javascript; charset=utf-8", "private, max-age=31536000, immutable",
+                                     (("X-Content-Type-Options", "nosniff"),))
+            except FileNotFoundError:
+                return self.not_found()
         if path == "/api/thoughttrace":
             return self.thoughttrace_entry(False)
         if path == "/voice":

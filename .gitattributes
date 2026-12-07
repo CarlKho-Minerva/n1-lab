@@ -1,0 +1,2 @@
+# Built by editor/build.mjs: keep it byte-exact and out of review diffs.
+thoughttrace-assets/*.js -text -diff linguist-generated

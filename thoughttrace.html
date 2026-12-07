@@ -1,103 +1,117 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ThoughtTrace · n1 Labs</title>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#000000">
+<title>ThoughtTrace</title>
+<script>try{if(localStorage.getItem("thoughttrace.theme")==="light"){document.documentElement.dataset.theme="light";document.querySelector('meta[name="theme-color"]').content="#ffffff"}}catch(e){}</script>
 <style>
-@font-face{font-family:Geist;src:url(/fonts/geist.woff2)}@font-face{font-family:Mono;src:url(/fonts/geist-mono.woff2)}
-:root{color-scheme:light dark;--bg:#faf8f2;--ink:#292c25;--line:#d7d7c9;--muted:#5b6355;--accent:#3a634e}
-@media(prefers-color-scheme:dark){:root{--bg:#20231f;--ink:#ebeade;--line:#42483c;--muted:#b0b6a8;--accent:#a8cfb1}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px Geist,system-ui,sans-serif}main{max-width:840px;margin:auto;padding:0 clamp(18px,5vw,50px) 4rem}
-nav,footer,.actions{display:flex;align-items:center;justify-content:space-between;gap:.8rem;flex-wrap:wrap}nav{padding:22px 0;border-bottom:1px solid var(--line)}
-a,button,input{color:var(--accent)}a{text-decoration:none}button,input{border:1px solid var(--line);border-radius:6px;padding:.52rem .75rem;background:transparent;font:inherit}
-button,summary{cursor:pointer}a:focus-visible,button:focus-visible,textarea:focus-visible,summary:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-h1{font:normal clamp(44px,7vw,66px)/1.1 Georgia,serif;letter-spacing:-.055em;margin:clamp(34px,7vh,76px) 0 8px}
-#dateLabel{color:var(--muted);margin:0 0 28px}textarea{font:21px/1.65 Georgia,serif;resize:vertical;width:100%;min-height:42vh;background:transparent;border:none;color:inherit;padding:6px 2px}
-footer,details{border-top:1px solid var(--line);padding:15px 0;color:var(--muted)}footer{font:12px Mono,monospace}summary{color:var(--accent)}
-dl{display:grid;grid-template-columns:1fr auto;gap:8px;max-width:28em}dd{margin:0;font-variant-numeric:tabular-nums}details p,#conflict p{font-size:14px}#conflict{padding:16px;border:1px solid var(--line)}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto}
+@font-face{font-family:Geist;src:url(/fonts/geist.woff2) format("woff2-variations");font-weight:100 900;font-display:swap}
+:root{color-scheme:dark;--page:#000;--text:#f2f2f2;--quiet:#8a8a8a;--bar:#161616;--line:#2e2e2e;--hover:#2a2a2a;--on:#3a3a3a;--shadow:rgba(0,0,0,.6);--select:rgba(255,255,255,.22)}
+:root[data-theme="light"]{color-scheme:light;--page:#fff;--text:#161616;--quiet:#707070;--bar:#fafafa;--line:#dadada;--hover:#ececec;--on:#dcdcdc;--shadow:rgba(0,0,0,.14);--select:rgba(0,0,0,.14)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;min-height:100%;background:var(--page);color:var(--text);font-family:Geist,system-ui,sans-serif}
+::selection{background:var(--select)}
+
+/* The writing column: wide margins on a laptop, still room to write on a phone. */
+main{width:min(60vw,720px);margin:0 auto;padding:clamp(72px,14vh,160px) 0 40vh}
+@media (max-width:900px){main{width:74vw}}
+@media (max-width:560px){main{width:auto;margin:0 28px;padding-top:max(64px,10svh)}}
+
+.ProseMirror{position:relative;outline:none;min-height:60vh;font-size:clamp(18px,1.4vw,21px);line-height:1.7;word-wrap:break-word;white-space:pre-wrap;white-space:break-spaces;font-variant-ligatures:none;font-feature-settings:"liga" 0;caret-color:var(--text)}
+.ProseMirror p{margin:0 0 .8em}
+.ProseMirror h1,.ProseMirror h2,.ProseMirror h3{font-weight:600;line-height:1.25;letter-spacing:-.02em;margin:1.2em 0 .45em}
+.ProseMirror h1{font-size:1.75em}.ProseMirror h2{font-size:1.35em}.ProseMirror h3{font-size:1.12em}
+.ProseMirror>:first-child{margin-top:0}
+.ProseMirror ul,.ProseMirror ol{margin:0 0 .8em;padding-left:1.4em}.ProseMirror li{position:relative}.ProseMirror li p{margin:0 0 .2em}
+.ProseMirror blockquote{margin:0 0 .8em;padding-left:1em;border-left:2px solid var(--line);color:var(--quiet)}
+.ProseMirror code{font-size:.9em;background:var(--hover);border-radius:4px;padding:.05em .3em}
+.ProseMirror pre{white-space:pre-wrap;background:var(--bar);border-radius:6px;padding:.8em 1em}
+.ProseMirror a{color:inherit}
+.ProseMirror hr{border:0;border-top:1px solid var(--line);margin:1.6em 0}
+.ProseMirror-hideselection *::selection{background:transparent}.ProseMirror-hideselection{caret-color:transparent}
+.ProseMirror-selectednode{outline:1px solid var(--quiet)}
+.ProseMirror[contenteditable="true"].empty>p:first-child::before{content:"Start anywhere\2026";color:var(--quiet);position:absolute;pointer-events:none}
+
+/* The bar: invisible until the pointer reaches the top edge, or the top strip is tapped. */
+#edge{position:fixed;z-index:3;top:0;left:0;right:0;height:max(28px,env(safe-area-inset-top));padding:0;border:0;background:transparent;cursor:default}
+#edge:focus-visible{outline:none;box-shadow:inset 0 2px 0 var(--quiet)}
+#dock{position:fixed;z-index:4;top:0;left:50%;transform:translate(-50%,-6px);max-width:calc(100vw - 16px);padding-top:max(10px,env(safe-area-inset-top));opacity:0;visibility:hidden;transition:opacity .14s ease,transform .14s ease,visibility 0s linear .14s}
+#dock.open{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .14s ease,transform .14s ease}
+#bar,#panel,#warning,#conflict{background:var(--bar);color:var(--text);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 24px var(--shadow)}
+#bar{display:flex;align-items:center;gap:2px;padding:4px;flex-wrap:wrap;justify-content:center}
+button,select,input{font:inherit;color:inherit}
+#bar button,#bar select{height:32px;min-width:32px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--text);font-size:14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+#bar select{padding:0 6px;background:var(--bar)}
+#bar button:hover,#bar select:hover{background:var(--hover)}
+#bar button[aria-pressed="true"]{background:var(--on)}
+#bar button:disabled{opacity:.35;cursor:default;background:transparent}
+#bar .mark{font-family:Georgia,"Times New Roman",serif;font-size:17px;width:32px;padding:0}
+#bar svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.sep{width:1px;height:18px;background:var(--line);margin:0 4px}
+button:focus-visible,select:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--quiet);outline-offset:1px}
+#panel{position:absolute;right:0;top:calc(100% + 6px);width:min(300px,calc(100vw - 16px));padding:12px 14px;font-size:13px;line-height:1.5}
+#panel label{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#panel input{background:transparent;border:1px solid var(--line);border-radius:6px;padding:4px 6px;color-scheme:inherit}
+#panel .stats{display:flex;justify-content:space-between;gap:12px;margin:10px 0 6px;color:var(--quiet)}
+#panel summary{cursor:pointer;color:var(--quiet)}
+#panel dl{display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin:8px 0 4px}#panel dd{margin:0;font-variant-numeric:tabular-nums}
+#panel details p{margin:4px 0 0;color:var(--quiet)}
+#panel .actions{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
+#panel .actions button,#panel .actions a{border:0;background:transparent;padding:4px 0;color:var(--text);text-decoration:none;cursor:pointer}
+#panel .actions button:hover,#panel .actions a:hover{text-decoration:underline}
+#warning,#conflict{position:fixed;z-index:5;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);padding:10px 14px;font-size:14px}
+#warning button,#conflict button{margin-left:10px;border:1px solid var(--line);border-radius:6px;background:transparent;padding:3px 9px;cursor:pointer}
+#conflict{width:min(36rem,calc(100vw - 24px))}#conflict p{margin:6px 0;color:var(--quiet)}
+#conflict pre{max-height:28vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;border-top:1px solid var(--line);padding-top:8px}
+#conflict button{margin:6px 0 0}
+@media (hover:none){#edge{height:max(40px,env(safe-area-inset-top))}#bar button,#bar select{height:40px;min-width:40px}}
+@media (prefers-reduced-motion:reduce){#dock,#dock.open{transition:none;transform:translate(-50%,0)}}
 </style>
-<main>
-<nav><a href="/">← n1 Labs</a><input type="date" id="day" aria-label="Journal date"></nav>
-<h1>ThoughtTrace</h1><p id="dateLabel"></p>
-<textarea id="editor" aria-label="Daily writing" placeholder="Start anywhere…" disabled spellcheck="true"></textarea>
-<footer><span id="status" role="status">Opening entry…</span><span id="count">0 words</span></footer>
-<section id="conflict" hidden><strong>Two versions of this entry</strong><p>Your draft is in the editor. The latest n1 copy is below. Combine the text you want to keep, then save.</p><pre id="theirs"></pre><button id="merge">Save my merged version</button></section>
-<details><summary>Writing insights</summary><dl id="metrics"></dl><p>Counts cover edits inside this notebook. A pause is a gap of at least five seconds between edits while the editor has focus.</p></details>
-<div class="actions"><button id="download">Download Markdown</button><button id="retry" hidden>Retry save</button></div>
-</main>
-<script>
-'use strict';
-const el=id=>document.getElementById(id);
-const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-const selected=new URLSearchParams(location.search).get('day')||today;
-const input=el('editor'), picker=el('day');
-picker.value=selected;
-if(!picker.value) picker.value=today;
-const day=picker.value, key='thoughttrace.v1.'+day;
-el('dateLabel').textContent=new Date(day+'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'});
-picker.onchange=()=>{if(picker.value)location.search='?day='+picker.value};
-const names={typed:'Typed insertions',pasted:'Pastes',deletions:'Deletion actions',pauses:'Writing pauses'};
-let entry={day,rev:0,body:'',metrics:{typed:0,pasted:0,deletions:0,pauses:0}},edit=0,dirty=false,busy=false,conflicting=null,last=null,timer;
-function status(text){el('status').textContent=text}
-function render(){
-  el('count').textContent=(input.value.trim().match(/\S+/gu)||[]).length+' words';
-  el('metrics').replaceChildren();
-  for(const [k,label] of Object.entries(names)){
-    const dt=document.createElement('dt'),dd=document.createElement('dd');
-    dt.textContent=label;dd.textContent=entry.metrics[k];el('metrics').append(dt,dd)
-  }
-}
-function backup(){
-  try{localStorage.setItem(key,JSON.stringify(entry));return true}
-  catch{status('Device storage unavailable · keep this tab open');return false}
-}
-function schedule(){clearTimeout(timer);timer=setTimeout(save,700)}
-async function fetchEntry(){
-  const r=await fetch('/api/thoughttrace?day='+day,{cache:'no-store'});
-  if(!r.ok)throw Error('n1 unavailable');
-  return r.json()
-}
-async function save(){
-  if(!dirty||busy||conflicting)return;
-  busy=true;const version=edit;
-  try{
-    const res=await fetch('/api/thoughttrace',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(entry)});
-    if(res.status===409){
-      conflicting=await fetchEntry();
-      el('theirs').textContent=conflicting.body;el('conflict').hidden=false;
-      status('Conflict · your draft is retained');return
-    }
-    if(!res.ok)throw Error(res.status===413||res.status===400?'Entry rejected · download a copy':'n1 unavailable');
-    const saved=await res.json();entry.rev=saved.rev;
-    if(edit===version){
-      dirty=false;try{localStorage.removeItem(key)}catch{}
-      status('Saved to private n1');el('retry').hidden=true
-    }else{backup();schedule()}
-  }catch(e){status(e.message+' · changes pending');el('retry').hidden=false}
-  finally{busy=false}
-}
-el('merge').onclick=()=>{entry.rev=conflicting.rev;conflicting=null;el('conflict').hidden=true;backup();save()};
-el('retry').onclick=save;addEventListener('online',save);
-document.addEventListener('visibilitychange',()=>{if(document.hidden)save()});
-input.onblur=()=>{last=null;save()};
-input.oninput=e=>{
-  const now=performance.now();if(last!==null&&now-last>=5000)entry.metrics.pauses++;last=now;
-  if(e.inputType==='insertText'&&!e.isComposing)entry.metrics.typed++;
-  if(e.inputType==='insertFromPaste')entry.metrics.pasted++;
-  if((e.inputType||'').startsWith('delete'))entry.metrics.deletions++;
-  entry.body=input.value;dirty=true;edit++;
-  if(backup())status('Saved on this device · syncing');render();schedule()
-};
-el('download').onclick=()=>{const a=document.createElement('a');const u=URL.createObjectURL(new Blob([input.value],{type:'text/markdown'}));a.href=u;a.download=day+'.md';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
-async function open(){
-  let draft;
-  try{const raw=localStorage.getItem(key);draft=raw?JSON.parse(raw):null}
-  catch{status('Device storage unreadable · entry locked');return}
-  try{const remote=await fetchEntry();entry=draft||remote;status('Private n1 notebook')}
-  catch{if(!draft){status('Cannot load this entry · reload to retry');return}entry=draft;status('Offline · device draft restored')}
-  input.value=entry.body;input.disabled=false;render();
-  if(draft){dirty=true;save()}
-}
-if(navigator.locks) navigator.locks.request(key,{ifAvailable:true},async lock=>{
-  if(!lock){status('This entry is open in another tab');return}
-  await open();await new Promise(()=>{})
-});else status('This browser needs Web Locks to edit safely');
-</script></html>
+</head>
+<body>
+<button id="edge" type="button" aria-label="Show formatting bar" aria-controls="dock" aria-expanded="false"></button>
+<div id="dock">
+  <div id="bar" role="toolbar" aria-label="Formatting">
+    <button type="button" data-cmd="undo" aria-label="Undo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5 3.5 8.5 7 12"/><path d="M4 8.5h8a4.5 4.5 0 0 1 0 9H9"/></svg></button>
+    <button type="button" data-cmd="redo" aria-label="Redo" title="Redo (Ctrl+Y)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13 5l3.5 3.5L13 12"/><path d="M16 8.5H8a4.5 4.5 0 0 0 0 9h3"/></svg></button>
+    <span class="sep" aria-hidden="true"></span>
+    <select id="style" aria-label="Paragraph style" title="Paragraph style">
+      <option value="" hidden>Style</option>
+      <option value="paragraph">Normal text</option>
+      <option value="1">Heading 1</option>
+      <option value="2">Heading 2</option>
+      <option value="3">Heading 3</option>
+    </select>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" class="mark" data-cmd="bold" aria-label="Bold" title="Bold (Ctrl+B)" aria-pressed="false"><b>B</b></button>
+    <button type="button" class="mark" data-cmd="italic" aria-label="Italic" title="Italic (Ctrl+I)" aria-pressed="false"><i>I</i></button>
+    <button type="button" class="mark" data-cmd="underline" aria-label="Underline" title="Underline (Ctrl+U)" aria-pressed="false"><u>U</u></button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" data-cmd="bullets" aria-label="Bulleted list" title="Bulleted list (Ctrl+Shift+8)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5h9M8 10h9M8 15h9"/><circle cx="4" cy="5" r=".9" fill="currentColor"/><circle cx="4" cy="10" r=".9" fill="currentColor"/><circle cx="4" cy="15" r=".9" fill="currentColor"/></svg></button>
+    <button type="button" data-cmd="numbers" aria-label="Numbered list" title="Numbered list (Ctrl+Shift+7)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5h9M8 10h9M8 15h9M3.2 3.6 4.4 3v4M3 12.3c.3-.6 1.9-.7 1.9.3 0 .8-1.9 1.6-1.9 2.4h2"/></svg></button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="theme" aria-label="Switch to white page" title="Switch to white page"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5v13a6.5 6.5 0 0 0 0-13z" fill="currentColor"/></svg></button>
+    <button type="button" id="more" aria-label="Entry options" title="Entry options" aria-expanded="false" aria-controls="panel"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1" fill="currentColor"/><circle cx="10" cy="10" r="1" fill="currentColor"/><circle cx="15.5" cy="10" r="1" fill="currentColor"/></svg></button>
+  </div>
+  <div id="panel" hidden>
+    <label>Day <input id="day" type="date" aria-label="Entry date"></label>
+    <div class="stats"><span id="status" role="status">Opening…</span><span id="count"></span></div>
+    <details><summary>Writing insights</summary><dl id="metrics"></dl><p>Counts edits on this page. A pause is five seconds or more between edits while you write.</p></details>
+    <div class="actions"><button type="button" id="download">Download Markdown</button><a href="/">n1 Labs</a></div>
+  </div>
+</div>
+<main><div id="editor"></div></main>
+<div id="warning" role="alert" hidden><span></span><button type="button" id="retry" hidden>Retry now</button></div>
+<section id="conflict" role="alertdialog" aria-labelledby="conflict-title" hidden>
+  <strong id="conflict-title">Two versions of this day</strong>
+  <p>Your draft is on the page. The copy n1 already has is below. Copy over anything you want to keep, then save yours.</p>
+  <pre id="theirs"></pre>
+  <button type="button" id="merge">Save my version</button>
+</section>
+<script src="/thoughttrace-assets/editor.bd1e0a666dd8.js" defer></script>
+</body>
+</html>
