@@ -107,6 +107,51 @@ class ThoughtTraceTests(unittest.TestCase):
                                     "attachments": {"0123456789abcdef.png": base64.b64encode(b"wrong").decode()}})
         self.assertFalse((vault / "attachments" / "0123456789abcdef.png").exists())
 
+    def write_prompts(self, folder, prompts, title="A Synthetic Journal"):
+        (Path(folder) / "thoughttrace").mkdir(exist_ok=True)
+        (Path(folder) / "thoughttrace" / tt.PROMPTS_FILE).write_text(json.dumps({"title": title, "prompts": prompts}))
+
+    def test_prompts_by_day(self):
+        self.assertIsNone(tt.prompt_for(self.root, "2026-12-01"))          # nothing pushed yet: no prompt
+        self.write_prompts(self.root, [
+            {"day": "2026-12-01", "n": 1, "theme": "Beginnings", "text": " Who taught you to ride a bike? "},
+            {"day": "2026-12-02", "n": 2, "text": "What made you laugh this week?"}])
+        self.assertEqual(tt.prompt_for(self.root, "2026-12-01"), {
+            "day": "2026-12-01", "n": 1, "of": 2, "theme": "Beginnings", "text": "Who taught you to ride a bike?",
+            "title": "A Synthetic Journal"})
+        self.assertEqual(tt.prompt_for(self.root, "2026-12-02")["theme"], "")
+        self.assertIsNone(tt.prompt_for(self.root, "2026-12-03"))
+        with self.assertRaises(ValueError):
+            tt.prompt_for(self.root, "../prompts")
+
+    def test_a_broken_prompts_file_is_loud(self):
+        good = {"day": "2026-12-01", "n": 1, "text": "Q?"}
+        for prompts in ([{**good, "day": "2026-02-30"}], [{**good, "text": "  "}], [{**good, "n": "1"}],
+                        [good, {**good, "n": 2}], ["Q?"]):
+            with self.subTest(prompts=prompts):
+                self.write_prompts(self.root, prompts)
+                with self.assertRaises(ValueError):
+                    tt.load_prompts(self.root)
+        (self.root / "thoughttrace" / tt.PROMPTS_FILE).write_text("{not json")
+        with self.assertRaises(ValueError):
+            tt.load_prompts(self.root)
+
+    def test_the_question_rides_along_to_obsidian(self):
+        self.write_prompts(self.root, [{"day": "2026-12-01", "n": 7, "theme": "Courage", "text": "Line one\nline two?"}])
+        saved = tt.save(self.con, self.entry)
+        tt.save(self.con, {**tt.empty("2026-12-02"), "body": "A day without a question"})
+        buffer = io.StringIO()
+        tt.export_delta(self.root, {}, buffer)
+        records = {r["day"]: r for r in map(json.loads, buffer.getvalue().splitlines()[:-1])}
+        self.assertEqual(records["2026-12-01"]["body"],
+                         "> [!question] A Synthetic Journal · 7 of 1 · Courage\n> Line one\n> line two?\n\n"
+                         + saved["body"])
+        self.assertEqual(records["2026-12-02"]["body"], "A day without a question")
+        known = {}
+        apply_entry(self.root, known, records["2026-12-01"])              # the vault copy holds the question
+        self.assertTrue((self.root / "2026-12-01.md").read_text(encoding="utf8").startswith("> [!question]"))
+        self.assertEqual(tt.note_body({"body": "  "}, tt.prompt_for(self.root, "2026-12-01")), "  ")
+
     def test_old_entries_without_pictures_still_sync(self):
         saved = tt.save(self.con, self.entry)
         apply_entry(self.root, {}, saved)                     # no "attachments" key, as an older n1 sends
@@ -221,6 +266,36 @@ class EditorPageTests(unittest.TestCase):
             with self.subTest(what=what):
                 self.assertEqual(code, want, body)
         self.assertFalse(tt.attachment_dir(self.data).exists() and any(tt.attachment_dir(self.data).iterdir()))
+
+    def test_prompt_endpoint(self):
+        self.assertEqual(json.loads(self.get("/api/thoughttrace/prompt?day=2026-12-01")[2]),
+                         {"day": "2026-12-01", "text": None})
+        (self.data / "thoughttrace").mkdir()
+        path = self.data / "thoughttrace" / tt.PROMPTS_FILE
+        path.write_text(json.dumps({"title": "T", "prompts": [{"day": "2026-12-01", "n": 1, "text": "<b>Q</b>?"}]}))
+        code, headers, body = self.get("/api/thoughttrace/prompt?day=2026-12-01")
+        self.assertEqual((code, json.loads(body)["text"], headers["Cache-Control"]), (200, "<b>Q</b>?", "no-store"))
+        for query in ("", "?day=", "?day=2026-13-01", "?day=../x"):
+            with self.subTest(query=query):
+                self.assertEqual(self.get("/api/thoughttrace/prompt" + query)[0], 400)
+        path.write_text("{broken")
+        self.assertEqual(self.get("/api/thoughttrace/prompt?day=2026-12-01")[0], 500)
+
+    def test_page_writes_the_question_as_text_only(self):
+        """The question goes in with textContent, never innerHTML, so the file can't add markup to the page."""
+        _, _, body = self.get("/thoughttrace")
+        src = re.search(rb'src="/thoughttrace-assets/([^"]+)"', body).group(1).decode()
+        self.assertIn("/api/thoughttrace/prompt?day=", (Path(app.TT_ASSETS) / src).read_text(encoding="utf8"))
+        self.assertIn(b'<p id="prompt" hidden>', body)
+        source = (Path(app.HERE) / "editor" / "src" / "thoughttrace.js").read_text(encoding="utf8")
+        shown = source[source.index("async function showPrompt"):source.index("\nshowPrompt()")]
+        self.assertIn("textContent", shown)
+        self.assertNotIn("innerHTML", shown)
+
+    def test_prompt_stays_behind_the_owner_guard(self):
+        (self.data / "owner_guard").write_text("enforce")
+        self.assertEqual(self.get("/api/thoughttrace/prompt?day=2026-12-01")[0], 403)
+        self.assertEqual(self.get("/api/thoughttrace/prompt?day=2026-12-01", {"X-OpenHost-Is-Owner": "true"})[0], 200)
 
     def test_pictures_stay_behind_the_owner_guard(self):
         name = tt.store_attachment(self.data, PNG + b"private")

@@ -21,6 +21,14 @@ ATTACH_REF = re.compile(r"\]\(attachments/([0-9a-f]{16}\.(?:png|jpg|gif|webp))(?
 ATTACH_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
 
 
+# Daily prompts (2026-12-09). One question a night from a book Carl owns, dated in advance. The file lives
+# only on the data volume (tools/thoughttrace_prompts.py pushes it over `oh app ssh`): the questions are the
+# book's text, for his own use, so they never go into this public repository or the sample data.
+#   {"title": "...", "prompts": [{"day": "YYYY-MM-DD", "n": 1, "theme": "...", "text": "..."}, ...]}
+PROMPTS_FILE = "prompts.json"
+PROMPT_MAX = 2000
+
+
 class Conflict(Exception):
     pass
 
@@ -74,6 +82,48 @@ def save(con, payload):
         con.execute("INSERT OR REPLACE INTO days VALUES (?, ?, ?, ?, ?)",
                     (day, rev + 1, body, json.dumps(metrics), modified))
     return dict(day=day, rev=rev + 1, body=body, metrics=metrics, modified=modified)
+
+
+def load_prompts(data):
+    """Every dated prompt by day, or {} when no prompts file has been pushed. A file that is there but
+    unreadable raises ValueError, so a broken push shows up as an error instead of a quiet empty page."""
+    path = Path(data) / "thoughttrace" / PROMPTS_FILE
+    try:
+        doc = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+    title = doc.get("title") if isinstance(doc, dict) else None
+    items = doc.get("prompts") if isinstance(doc, dict) else None
+    if not isinstance(title, str) or not isinstance(items, list):
+        raise ValueError("Prompts file has no title or no prompt list")
+    out = {}
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Prompts file holds something that is not a prompt")
+        day, n, text, theme = item.get("day"), item.get("n"), item.get("text"), item.get("theme", "")
+        if (type(n) is not int or n < 1 or not isinstance(text, str) or not text.strip()
+                or len(text) > PROMPT_MAX or not isinstance(theme, str) or len(theme) > PROMPT_MAX):
+            raise ValueError(f"Invalid prompt {n!r}")
+        day = day_key(day)
+        if day in out:
+            raise ValueError(f"Two prompts for {day}")
+        out[day] = dict(day=day, n=n, of=len(items), theme=theme.strip(), text=text.strip(), title=title)
+    return out
+
+
+def prompt_for(data, day):
+    """The question dated for this day, or None."""
+    return load_prompts(data).get(day_key(day))
+
+
+def note_body(entry, prompt):
+    """The Markdown the Obsidian copy of a day holds: the night's question as a callout above what Carl
+    wrote, so the answer still makes sense when he reads it a year later. Days without one are unchanged."""
+    if not prompt or not entry["body"].strip():
+        return entry["body"]
+    head = f"{prompt['title']} · {prompt['n']} of {prompt['of']}" + (f" · {prompt['theme']}" if prompt["theme"] else "")
+    question = "\n> ".join(prompt["text"].splitlines())
+    return f"> [!question] {head}\n> {question}\n\n{entry['body']}"
 
 
 def sniff(raw):
@@ -162,11 +212,13 @@ def export_delta(data, known, out=None):
     import sys
     from contextlib import closing
     out = out or sys.stdout
+    prompts = load_prompts(data)
     with closing(connect(data)) as con:
         count = 0
         for row in con.execute("SELECT day, rev FROM days ORDER BY day"):
             if known.get(row["day"]) != row["rev"]:
-                write_entry(out, data, read(con, row["day"]))
+                entry = read(con, row["day"])
+                write_entry(out, data, {**entry, "body": note_body(entry, prompts.get(row["day"]))})
                 count += 1
         out.write(json.dumps({"complete": count}) + "\n")
 
