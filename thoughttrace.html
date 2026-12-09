@@ -44,6 +44,13 @@ body.settled .ProseMirror>*{transition:opacity 2.4s ease,filter 2.4s ease}
 body.peek .ProseMirror>:not(.live):hover{opacity:1;filter:none;transition:opacity .2s ease,filter .2s ease}
 body.showall .ProseMirror>*{opacity:1;filter:none}
 @media (prefers-reduced-motion:reduce){body.settled .ProseMirror>*{transition:opacity .4s ease}}
+/* The night's question sits above the writing and never fades, since it is what the writing answers. It is
+   not part of the entry: a tap on it only puts the caret back in the page. */
+#prompt{margin:0;padding:clamp(64px,12vh,144px) max(28px,14vw) 0;font-size:clamp(18px,1.4vw,21px);line-height:1.55;cursor:text}
+#question{display:block;color:var(--text);opacity:.75}
+#whence{display:block;margin-top:.45em;color:var(--quiet);font-size:13px}
+body.prompted .ProseMirror{padding-top:1.6em}
+@media (max-width:560px){#prompt{padding:max(60px,9svh) 28px 0}}
 .ProseMirror[contenteditable="true"].empty>p:first-child::before{content:"Start anywhere\2026";color:var(--quiet);position:absolute;pointer-events:none}
 
 /* The bar: invisible until the pointer reaches the top edge, or the top strip is tapped. */
@@ -118,7 +125,7 @@ button:focus-visible,select:focus-visible,a:focus-visible,input:focus-visible,su
     <div class="actions"><button type="button" id="download">Download Markdown</button><a href="/">n1 Labs</a></div>
   </div>
 </div>
-<main><div id="editor"></div></main>
+<main><p id="prompt" hidden><span id="question"></span><span id="whence"></span></p><div id="editor"></div></main>
 <div id="warning" role="alert" hidden><span></span><button type="button" id="retry" hidden>Retry now</button></div>
 <section id="conflict" role="alertdialog" aria-labelledby="conflict-title" hidden>
   <strong id="conflict-title">Two versions of this day</strong>
@@ -126,6 +133,6 @@ button:focus-visible,select:focus-visible,a:focus-visible,input:focus-visible,su
   <pre id="theirs"></pre>
   <button type="button" id="merge">Save my version</button>
 </section>
-<script src="/thoughttrace-assets/editor.d31360f4f771.js" defer></script>
+<script src="/thoughttrace-assets/editor.77e5eb956afe.js" defer></script>
 </body>
 </html>

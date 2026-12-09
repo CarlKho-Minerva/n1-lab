@@ -896,6 +896,8 @@ class H(BaseHTTPRequestHandler):
                              (("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "default-src 'none'")))
         if path == "/api/thoughttrace":
             return self.thoughttrace_entry(False)
+        if path == "/api/thoughttrace/prompt":
+            return self.thoughttrace_prompt()
         if path == "/voice":
             try:
                 with open(VOICE_HTML, "rb") as fh:
@@ -1088,6 +1090,21 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, '{"error":"Invalid entry or size"}', "application/json")
         except (OSError, thoughttrace.sqlite3.Error):
             return self.send(503, '{"error":"Journal storage unavailable"}', "application/json")
+
+    def thoughttrace_prompt(self):
+        """GET /api/thoughttrace/prompt?day=YYYY-MM-DD: that night's question, or {"day": ..., "text": null}."""
+        try:
+            day = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)["day"][0]
+            thoughttrace.day_key(day)
+        except (KeyError, IndexError, ValueError):
+            return self.send(400, '{"error":"Invalid day"}', "application/json")
+        try:
+            prompt = thoughttrace.prompt_for(DATA, day)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"thoughttrace: prompts file unreadable: {exc}\n")
+            return self.send(500, '{"error":"The prompts file on n1 could not be read"}', "application/json")
+        return self.send(200, json.dumps(prompt or {"day": day, "text": None}), "application/json",
+                         "no-store")
 
     def thoughttrace_attachment(self):
         """POST /api/thoughttrace/attachment: the picture's raw bytes. Answers {"src": "attachments/<name>"}."""

@@ -705,6 +705,31 @@ document.addEventListener("visibilitychange", () => {
 })
 addEventListener("pagehide", backup)
 
+// ---------------------------------------------------------------- the night's question
+
+// One question a night from the prompts file on n1 (thoughttrace.py). It loads beside the entry, never
+// before it, so a slow or missing prompt can't hold up writing. A broken file says so instead of vanishing.
+async function showPrompt() {
+  const box = el("prompt")
+  let p
+  try {
+    const r = await fetch("/api/thoughttrace/prompt?day=" + day, {cache: "no-store"})
+    if (!r.ok) throw Error(String(r.status))
+    p = await r.json()
+  } catch {
+    el("whence").textContent = "This day's question could not load from n1."
+    box.hidden = false
+    return
+  }
+  if (!p || typeof p.text !== "string" || !p.text) return
+  el("question").textContent = p.text
+  el("whence").textContent = `${p.title} · ${p.n} of ${p.of}` + (p.theme ? ` · ${p.theme}` : "")
+  box.hidden = false
+  document.body.classList.add("prompted")
+}
+el("prompt").addEventListener("click", () => view.focus())
+showPrompt()
+
 // ---------------------------------------------------------------- opening the day
 
 document.title = day === today ? "ThoughtTrace" : "ThoughtTrace · " + day
