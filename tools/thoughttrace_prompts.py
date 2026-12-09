@@ -35,7 +35,6 @@ GEMINI = HOME / "CODELocalProjects/lifeos/gemini.py"
 GCAL = HOME / "CODELocalProjects/lifeos/gcal.py"
 CALENDAR_ACCOUNT = "kho@uni.minerva.edu"              # the calendar Carl reads (CLAUDE.md: gcal.py upsert there)
 HOME_TZ = "America/Los_Angeles"
-REMOTE = "/data/app_data/n1/thoughttrace"
 
 ASK = """These pages are a scan of a guided journal that its owner bought, read here for his own private use.
 The journal asks one question a day and groups the days under a theme for each month or section.
@@ -60,7 +59,7 @@ def check_list(items, expect=None):
             raise Fail(f"not a numbered question: {item!r}"[:200])
         if item["n"] in by_n:
             raise Fail(f"question {item['n']} appears twice")
-        by_n[item["n"]] = {"n": item["n"], "theme": str(item.get("theme") or "").strip(),
+        by_n[item["n"]] = {"n": item["n"], "theme": " ".join(str(item.get("theme") or "").split()),
                            "text": " ".join(str(item["text"]).split())}
     want = expect or max(by_n)
     missing = [n for n in range(1, want + 1) if n not in by_n]
@@ -81,7 +80,7 @@ def parse_answer(text):
 def dated(items, title, start):
     first = dt.date.fromisoformat(start)
     prompts = [{"day": (first + dt.timedelta(days=i["n"] - 1)).isoformat(), **i} for i in items]
-    return {"title": title, "start": start, "prompts": prompts}
+    return {"title": " ".join(title.split()), "start": start, "prompts": prompts}
 
 
 def validated_bytes(doc):
@@ -107,6 +106,11 @@ def zones(specs):
             out.append((dt.date.fromisoformat(start), dt.date.fromisoformat(until), ZoneInfo(tz).key))
         except (ValueError, KeyError) as exc:
             raise Fail(f"--zone {spec!r} is not FROM:UNTIL:TZ ({exc})")
+        if out[-1][0] >= out[-1][1]:
+            raise Fail(f"--zone {spec!r} ends before it starts")
+    for (a0, a1, _), (b0, b1, _) in zip(sorted(out), sorted(out)[1:]):
+        if b0 < a1:
+            raise Fail(f"--zone ranges overlap around {b0}")
     return out
 
 
@@ -137,6 +141,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("extract")
     e.add_argument("scan", type=Path)
+    e.add_argument("--model", help="a gemini.py model, e.g. gemini-4-hydrogen when Neon is rate-limited")
     s = sub.add_parser("schedule")
     s.add_argument("--title", required=True)
     s.add_argument("--start", required=True)
@@ -146,6 +151,8 @@ def main(argv=None):
     c.add_argument("--at", required=True, help="HH:MM, local to each night's zone")
     c.add_argument("--zone", action="append")
     c.add_argument("--dry", action="store_true")
+    c.add_argument("--night-ok", action="store_true",
+                   help="keep the popup after 21:30, Carl's night (only on his word: it buzzes his phone)")
     c.add_argument("--url", default="https://n1.carl.selfhost.imbue.com/thoughttrace")
     for q in (e, s, sub.choices["push"], c):
         q.add_argument("--dir", type=Path, required=True)
@@ -155,11 +162,15 @@ def main(argv=None):
 
     if a.cmd == "extract":
         out = json.loads(run([sys.executable, str(GEMINI), "ask", "--file", str(a.scan), "--thinking", "low",
-                              "--max-tokens", "65536", "--json", "-o", str(a.dir / "gemini-answer.md"), ASK],
-                             timeout=900))
+                              "--max-tokens", "65536", "--json", "-o", str(a.dir / "gemini-answer.md")]
+                             + (["--model", a.model] if a.model else []) + [ASK], timeout=900))
         items = parse_answer(out["text"])
+        try:
+            check_list(items)
+        except Fail:
+            (a.dir / "raw.unchecked.json").write_text(json.dumps(items, ensure_ascii=False, indent=1) + "\n")
+            raise                                     # a checked raw.json from an earlier run stays as it was
         raw.write_text(json.dumps(items, ensure_ascii=False, indent=1) + "\n")
-        check_list(items)
         print(f"{len(items)} questions in {raw} (${out.get('usd', 0):.2f}). Check them against the scan, then schedule.")
     elif a.cmd == "schedule":
         dt.date.fromisoformat(a.start)
@@ -167,21 +178,34 @@ def main(argv=None):
         final.write_bytes(validated_bytes(doc))
         print(f"{len(doc['prompts'])} nights, {doc['prompts'][0]['day']} to {doc['prompts'][-1]['day']}, in {final}")
     elif a.cmd == "push":
-        data = validated_bytes(json.loads(final.read_text()))
+        doc = json.loads(final.read_text())
+        data = validated_bytes(doc)
         want = hashlib.sha256(data).hexdigest()
         got = run([OH, "app", "ssh", "n1",
-                   f"set -e; mkdir -p {REMOTE}; cat > {REMOTE}/prompts.json.new; "
-                   f"mv {REMOTE}/prompts.json.new {REMOTE}/prompts.json; sha256sum {REMOTE}/prompts.json"], data)
+                   f"set -e; d=\"$OPENHOST_APP_DATA_DIR/thoughttrace\"; mkdir -p \"$d\"; cat > \"$d/prompts.json.new\"; "
+                   f"mv \"$d/prompts.json.new\" \"$d/prompts.json\"; sha256sum \"$d/prompts.json\""], data)
         if want not in got.decode():
             raise Fail(f"the copy on n1 does not match what was sent ({got.decode().strip()[:120]})")
-        print(f"pushed {len(data)} bytes to n1, read back sha256 {want[:16]}")
+        # Ask the app's own code, in the app's own data folder, for the first night: proof the page will see it.
+        first = doc["prompts"][0]
+        seen = run([OH, "app", "ssh", "n1", "cd /app && python -c 'import json, os, sys, thoughttrace; "
+                    "print(json.dumps(thoughttrace.prompt_for(os.environ[\"OPENHOST_APP_DATA_DIR\"], sys.argv[1])))' "
+                    + first["day"]])
+        lines = seen.decode(errors="replace").strip().splitlines()
+        try:
+            read = json.loads(lines[-1]) if lines else None
+        except ValueError:
+            read = None
+        if not isinstance(read, dict) or read.get("text") != first["text"]:
+            raise Fail(f"the app does not read the pushed file ({' '.join(lines)[:160]})")
+        print(f"pushed {len(data)} bytes to n1 (sha256 {want[:16]}); the app reads night 1, {first['day']}")
     elif a.cmd == "calendar":
         doc = json.loads(final.read_text())
         plan = zones(a.zone)
         if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", a.at):
             raise Fail("--at must be HH:MM")
         today = dt.datetime.now(ZoneInfo(HOME_TZ)).date().isoformat()
-        done = 0
+        done = muted = 0
         for prompt in doc["prompts"]:
             if prompt["day"] < today:
                 continue
@@ -189,12 +213,21 @@ def main(argv=None):
             cmd = [str(GCAL), "upsert", "--account", CALENDAR_ACCOUNT, "--calendar", "primary", "--key", ev["key"],
                    "--summary", ev["summary"], "--start", ev["start"], "--tz", ev["tz"], "--duration", "15",
                    "--remind", "0", "--url", a.url, "--description", ev["description"]]
+            if a.night_ok:
+                cmd.append("--night-ok")
             if a.dry:
                 print(ev["start"], ev["tz"], ev["summary"])
             else:
-                run(cmd, timeout=120)
+                said = run(cmd, timeout=120).decode(errors="replace")
+                # gcal.py drops the popup of a card inside Carl's night unless --night-ok; say so, never quietly.
+                for line in said.splitlines():
+                    if "popup" in line.lower():
+                        muted += 1
+                        if muted <= 3:
+                            print(f"{prompt['day']}: {line.strip()}")
             done += 1
-        print(f"{'would write' if a.dry else 'wrote'} {done} calendar cards at {a.at}")
+        print(f"{'would write' if a.dry else 'wrote'} {done} calendar cards at {a.at}"
+              + (f"; {muted} of them said something about their popup (see above)" if muted else ""))
     return 0
 
 

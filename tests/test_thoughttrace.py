@@ -152,6 +152,16 @@ class ThoughtTraceTests(unittest.TestCase):
         self.assertTrue((self.root / "2026-12-01.md").read_text(encoding="utf8").startswith("> [!question]"))
         self.assertEqual(tt.note_body({"body": "  "}, tt.prompt_for(self.root, "2026-12-01")), "  ")
 
+    def test_a_broken_prompts_file_never_stops_the_journal_reaching_obsidian(self):
+        saved = tt.save(self.con, self.entry)
+        (self.root / "thoughttrace" / tt.PROMPTS_FILE).write_text("{broken")
+        buffer, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            tt.export_delta(self.root, {}, buffer)
+        records = [json.loads(line) for line in buffer.getvalue().splitlines()]
+        self.assertEqual((records[0]["body"], records[-1]), (saved["body"], {"complete": 1}))
+        self.assertIn("prompts file unreadable", err.getvalue())
+
     def test_old_entries_without_pictures_still_sync(self):
         saved = tt.save(self.con, self.entry)
         apply_entry(self.root, {}, saved)                     # no "attachments" key, as an older n1 sends

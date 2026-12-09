@@ -212,7 +212,13 @@ def export_delta(data, known, out=None):
     import sys
     from contextlib import closing
     out = out or sys.stdout
-    prompts = load_prompts(data)
+    try:
+        prompts = load_prompts(data)
+    except (OSError, ValueError) as exc:
+        # The question is a decoration on the note; the journal itself must still reach Obsidian. The page
+        # says out loud that the question could not load, so a broken file is not silent there.
+        print(f"thoughttrace: prompts file unreadable, notes exported without their question: {exc}", file=sys.stderr)
+        prompts = {}
     with closing(connect(data)) as con:
         count = 0
         for row in con.execute("SELECT day, rev FROM days ORDER BY day"):

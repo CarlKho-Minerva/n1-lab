@@ -41,10 +41,16 @@ class PromptLoaderTests(unittest.TestCase):
         self.assertEqual(tp.zone_on("2026-12-16", plan), "Asia/Manila")
         self.assertEqual(tp.zone_on("2027-01-07", plan), "Asia/Seoul")      # FROM is inclusive, UNTIL is not
         self.assertEqual(tp.zone_on("2027-01-17", plan), "America/Los_Angeles")
-        for spec in ("2026-12-16:Asia/Manila", "2026-12-16:2027-01-07:Mars/Olympus"):
-            with self.subTest(spec=spec):
+        for specs in (["2026-12-16:Asia/Manila"], ["2026-12-16:2027-01-07:Mars/Olympus"],
+                      ["2027-01-07:2026-12-16:Asia/Manila"],
+                      ["2026-12-16:2027-01-08:Asia/Manila", "2027-01-07:2027-01-17:Asia/Seoul"]):
+            with self.subTest(specs=specs):
                 with self.assertRaises(tp.Fail):
-                    tp.zones([spec])
+                    tp.zones(specs)
+
+    def test_newlines_never_reach_the_callout_header(self):
+        doc = tp.dated(tp.check_list([{"n": 1, "theme": "Two\nlines", "text": "Q?"}]), "A\nTitle", "2026-12-30")
+        self.assertEqual((doc["title"], doc["prompts"][0]["theme"]), ("A Title", "Two lines"))
 
     def test_card(self):
         prompt = {"day": "2026-12-20", "n": 11, "theme": "", "text": "Q" * 200}
