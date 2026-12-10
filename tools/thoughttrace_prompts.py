@@ -1,17 +1,22 @@
-"""Load one writing question a night into ThoughtTrace, from Carl's own copy of a guided journal.
+"""Load one writing question a day into ThoughtTrace: from Carl's own copy of a guided journal, or a set written for him.
 
-    tools/thoughttrace_prompts.py extract SCAN.pdf --dir DIR          Gemini reads the scan into DIR/raw.json
+    tools/thoughttrace_prompts.py extract SCAN.pdf --dir DIR          Gemini reads a scan into DIR/raw.json
+                                                                      (or write DIR/raw.json yourself: [{n, theme, text}])
     tools/thoughttrace_prompts.py schedule --dir DIR --title T --start YYYY-MM-DD [--expect 365]
-                                                                      dates them, one a night, into DIR/prompts.json
+                                                                      dates them, one a day, into DIR/prompts.json
     tools/thoughttrace_prompts.py push --dir DIR                      onto the n1 data volume, then read back
     tools/thoughttrace_prompts.py calendar --dir DIR --at HH:MM [--zone FROM:UNTIL:TZ ...] [--dry]
-                                                                      one Google Calendar card a night, the question
+                                                                      one Google Calendar card a day, the question
                                                                       as its title (lifeos/gcal.py upsert, idempotent)
 
-The questions are the book's own words, kept for his private use: DIR stays outside git (for example
-~/.local/state/lifeos/thoughttrace/prompts on the 128), and the only other copy is the app's data volume.
---zone moves a stretch of nights to another time zone (travel), so the card still comes at HH:MM where he is;
-nights outside every --zone use America/Los_Angeles. Every step exits non-zero and says why when it fails.
+The questions are kept for his private use: DIR stays outside git (for example
+~/.local/state/lifeos/thoughttrace/prompts), and the only other copy is the app's data volume.
+--zone puts a stretch of days in another time zone (travel), so the card still comes at HH:MM where he is;
+days outside every --zone use America/Los_Angeles. The page shows the question of the Los Angeles date, so a
+card always carries the question the page will show at the card's own moment: abroad, a 09:10 card in Manila
+falls on the evening before in Los Angeles and carries that day's question (2026-12-09, Carl moved his writing
+to the morning: "answer each one of them every morning when I start my day"). Every step exits non-zero and
+says why when it fails.
 """
 import argparse
 import datetime as dt
@@ -120,13 +125,33 @@ def zone_on(day, plan):
     return next((tz for start, until, tz in plan if start <= d < until), HOME_TZ)
 
 
+def card_slot(day, at, plan):
+    """(local date, zone) of the card for the question of `day`, a Los Angeles date: the first HH:MM where he is,
+    from the day before on, whose moment falls on `day` in Los Angeles, the date the page shows then. None when
+    travel skips that question (flying home east, a Los Angeles date can pass with no HH:MM where he is)."""
+    d = dt.date.fromisoformat(day)
+    hh, mm = (int(x) for x in at.split(":"))
+    for k in (-1, 0, 1, 2):
+        local = d + dt.timedelta(days=k)
+        tz = zone_on(local.isoformat(), plan)
+        start = dt.datetime.combine(local, dt.time(hh, mm), ZoneInfo(tz))
+        if start.astimezone(ZoneInfo(HOME_TZ)).date() == d:
+            return local.isoformat(), tz, start
+    return None
+
+
 def card(prompt, title, count, at, plan, url):
+    """The calendar card for one question, or None when travel skips it (see card_slot)."""
+    slot = card_slot(prompt["day"], at, plan)
+    if slot is None:
+        return None
+    local, tz, start = slot
     text = prompt["text"]
-    summary = "Write: " + (text if len(text) <= 110 else text[:109].rstrip() + "…")
-    return {"key": f"thoughttrace-q-{prompt['day']}", "summary": summary, "start": f"{prompt['day']}T{at}",
-            "tz": zone_on(prompt["day"], plan),
-            "description": f"Tonight's question, {prompt['n']} of {count}, from {title}:\n\n{text}\n\n"
-                           f"Write a little in ThoughtTrace before you sleep: {url}"}
+    summary = "Write: " + (text if len(text) <= 160 else text[:159].rstrip() + "…")
+    return {"key": f"thoughttrace-q-{prompt['day']}", "summary": summary, "start": f"{local}T{at}", "tz": tz,
+            "at": start,
+            "description": f"Today's question, {prompt['n']} of {count}, from {title}:\n\n{text}\n\n"
+                           f"Write a little in ThoughtTrace: {url}"}
 
 
 def run(cmd, data=None, timeout=300):
@@ -204,12 +229,16 @@ def main(argv=None):
         plan = zones(a.zone)
         if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", a.at):
             raise Fail("--at must be HH:MM")
-        today = dt.datetime.now(ZoneInfo(HOME_TZ)).date().isoformat()
+        now = dt.datetime.now(ZoneInfo(HOME_TZ))
         done = muted = 0
+        skipped = []
         for prompt in doc["prompts"]:
-            if prompt["day"] < today:
-                continue
             ev = card(prompt, doc["title"], len(doc["prompts"]), a.at, plan, a.url)
+            if ev is None:
+                skipped.append(prompt["day"])
+                continue
+            if ev["at"] <= now:
+                continue
             cmd = [str(GCAL), "upsert", "--account", CALENDAR_ACCOUNT, "--calendar", "primary", "--key", ev["key"],
                    "--summary", ev["summary"], "--start", ev["start"], "--tz", ev["tz"], "--duration", "15",
                    "--remind", "0", "--url", a.url, "--description", ev["description"]]
@@ -228,6 +257,9 @@ def main(argv=None):
             done += 1
         print(f"{'would write' if a.dry else 'wrote'} {done} calendar cards at {a.at}"
               + (f"; {muted} of them said something about their popup (see above)" if muted else ""))
+        if skipped:
+            print(f"no card for {', '.join(skipped)}: travel skips that Los Angeles date at {a.at} where he is; "
+                  "the page still shows its question that day")
     return 0
 
 
