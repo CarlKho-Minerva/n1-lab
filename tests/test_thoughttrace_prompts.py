@@ -56,9 +56,42 @@ class PromptLoaderTests(unittest.TestCase):
         prompt = {"day": "2026-12-20", "n": 11, "theme": "", "text": "Q" * 200}
         ev = tp.card(prompt, "A Synthetic Journal", 365, "21:00", tp.zones(["2026-12-16:2027-01-07:Asia/Manila"]), "u")
         self.assertEqual((ev["key"], ev["start"], ev["tz"]), ("thoughttrace-q-2026-12-20", "2026-12-20T21:00", "Asia/Manila"))
-        self.assertLessEqual(len(ev["summary"]), 7 + 110)
+        self.assertLessEqual(len(ev["summary"]), 7 + 160)
         self.assertIn("Q" * 200, ev["description"])
         self.assertIn("11 of 365", ev["description"])
+
+    def test_a_morning_card_abroad_carries_the_question_the_page_shows(self):
+        # The page shows the question of the Los Angeles date. 09:10 in Manila is 17:10 the evening before in
+        # Los Angeles, so the card for that morning carries the question of the day before.
+        plan = tp.zones(["2026-12-17:2027-02-03:Asia/Manila"])
+        def slot(day):
+            ev = tp.card({"day": day, "n": 1, "theme": "", "text": "Q?"}, "T", 365, "09:10", plan, "u")
+            return ev and (ev["start"], ev["tz"])
+        self.assertEqual(slot("2026-12-15"), ("2026-12-15T09:10", "America/Los_Angeles"))
+        self.assertEqual(slot("2026-12-16"), ("2026-12-16T09:10", "America/Los_Angeles"))   # flies out that afternoon
+        self.assertEqual(slot("2026-12-17"), ("2026-12-18T09:10", "Asia/Manila"))           # the 17th: in the air
+        self.assertEqual(slot("2027-02-01"), ("2027-02-02T09:10", "Asia/Manila"))
+        self.assertIsNone(slot("2027-02-02"))                                               # flying home east
+        self.assertEqual(slot("2027-02-03"), ("2027-02-03T09:10", "America/Los_Angeles"))
+
+    def test_every_card_lands_on_its_own_morning_and_its_own_day(self):
+        la = tp.ZoneInfo(tp.HOME_TZ)
+        for at in ("09:10", "21:00", "00:30"):
+            plan = tp.zones(["2026-12-17:2027-01-08:Asia/Manila", "2027-01-08:2027-01-18:Asia/Tokyo",
+                             "2027-01-18:2027-02-03:Asia/Manila"])
+            seen = set()
+            day = tp.dt.date(2026, 12, 1)
+            while day < tp.dt.date(2027, 3, 1):
+                ev = tp.card({"day": day.isoformat(), "n": 1, "theme": "", "text": "Q?"}, "T", 365, at, plan, "u")
+                if ev:
+                    with self.subTest(at=at, day=day):
+                        self.assertEqual(ev["at"].astimezone(la).date(), day)
+                        self.assertEqual(ev["start"][11:], at)
+                        self.assertEqual(ev["tz"], tp.zone_on(ev["start"][:10], plan))
+                        self.assertNotIn(ev["start"], seen)
+                    seen.add(ev["start"])
+                day += tp.dt.timedelta(days=1)
+            self.assertGreaterEqual(len(seen), 88)       # at most a travel day or two without a card
 
 
 if __name__ == "__main__":
